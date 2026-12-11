@@ -1,6 +1,6 @@
 // The Y-T trace canvas: grid, traces, level and trigger markers, cursors (X-Y: ScopeXy's drawXy).
 // Pure drawing from the frames and settings it is given; Scope's useDrawLoop decides when.
-import { decidesHigh, isBand, vdiv } from '../device';
+import { decidesHigh, isBand, vdiv, type Model } from '../device';
 import { eachColumn, eachJoinedPoint, joins, rolls, timeWindow, trigShift, type Frame, type Interp, type RecordWindow, type Refs } from '../dsp';
 import { colourize, PERSIST_COLS, PERSIST_ROWS, type Persistence } from '../persist';
 import type { Channel, CursorMode, State, XyStyle } from '../store';
@@ -21,7 +21,7 @@ type Zoom = State['zoom']; // a stopped record's (io heldZoom), else null
 
 // xyStyle: null draws Y-T, else X-Y in that style (no markers, no cursors, no references, no MATH).
 // persist: the persistence image to draw under the references, null when off.
-export function draw(c: HTMLCanvasElement, s: State['scope'], frames: Frame[], refs: Refs, math: MathTrace | null, cur: Cur, cursors: CursorMode, xyStyle: XyStyle | null, zoom: Zoom, interp: Interp, samples: number, persist: Persistence | null) {
+export function draw(c: HTMLCanvasElement, s: State['scope'], model: Model, frames: Frame[], refs: Refs, math: MathTrace | null, cur: Cur, cursors: CursorMode, xyStyle: XyStyle | null, zoom: Zoom, interp: Interp, samples: number, persist: Persistence | null) {
   const dpr = devicePixelRatio || 1;
   const W = Math.round(c.clientWidth * dpr), H = Math.round(c.clientHeight * dpr);
   if (c.width !== W || c.height !== H) { c.width = W; c.height = H; }
@@ -34,7 +34,7 @@ export function draw(c: HTMLCanvasElement, s: State['scope'], frames: Frame[], r
   }
 
   if (persist) drawPersistence(g, W, H, s, persist);
-  drawTraces(g, W, H, s, frames, refs, math, zoom, interp, samples, dpr);
+  drawTraces(g, W, H, s, model, frames, refs, math, zoom, interp, samples, dpr);
   drawMarkers(g, W, H, s, trigX(s, frames[0], zoom), dpr);
   if (math) marker(g, 0, clampY(yAt(H, math.scale, math.offsetDiv)(0), H), colors().math, 'M', 'right', dpr);
   if (!frames.length) waiting(g, W, H, dpr);
@@ -76,11 +76,11 @@ function drawPersistence(g: CanvasRenderingContext2D, W: number, H: number, s: S
 // References keep trigger-relative time: on an untriggered trace they are placed by its pretrigger point (`samples`:
 // the record's length, 0 unknown: unshifted).
 // io.fetchChannel returns the 10-div screen window (or the whole record when it's shorter), or the zoom's.
-function drawTraces(g: CanvasRenderingContext2D, W: number, H: number, s: State['scope'], frames: Frame[], refs: Refs, math: MathTrace | null, zoom: Zoom, interp: Interp, samples: number, dpr: number) {
-  const f0 = frames[0], { t0, span } = timeWindow(s, f0, zoom);
-  const refT0 = t0 - (f0 && samples && !rolls(s, f0) ? trigShift(f0, samples, s.trig.pos) : 0);
+function drawTraces(g: CanvasRenderingContext2D, W: number, H: number, s: State['scope'], model: Model, frames: Frame[], refs: Refs, math: MathTrace | null, zoom: Zoom, interp: Interp, samples: number, dpr: number) {
+  const f0 = frames[0], { t0, span } = timeWindow(s, f0, zoom, model);
+  const refT0 = t0 - (f0 && samples && !rolls(s, f0, model) ? trigShift(f0, samples, s.trig.pos) : 0);
   const gaps = zoom && f0?.win ? { ...f0.win, first: 0, end: zoom.samples, start: zoom.start, len: zoom.len } : f0?.win;
-  if (gaps && !rolls(s, f0)) recordGaps(g, W, H, gaps, dpr);
+  if (gaps && !rolls(s, f0, model)) recordGaps(g, W, H, gaps, dpr);
   for (const r of refs) if (r) drawTrace(g, W, H, r, yOf(H, s.ch[r.ch]), colors().ch[r.ch], 'ref', refT0, span, interp, dpr);
   for (const f of frames) drawTrace(g, W, H, f, yOf(H, s.ch[f.ch]), colors().ch[f.ch], 'live', t0, span, interp, dpr);
   if (math?.frame) drawTrace(g, W, H, math.frame, yAt(H, math.scale, math.offsetDiv), colors().math, 'live', t0, span, interp, dpr);

@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { fwHas, ONE_INPUT, oneInput, vdiv, XY_TB_MAX, type Model } from '../device';
+import { fwHas, ONE_INPUT, oneInput, vdiv, xyTbMax, type Model } from '../device';
 import { xyAxis, xyPair, type Frame } from '../dsp';
 import { useDev, type CursorMode, type State, type XyStyle } from '../store';
 import { colors } from '../theme';
@@ -21,10 +21,10 @@ export function XyControls() {
   const s = useDev((st) => st.scope);
   const xy = useDev((st) => st.xy);
   const style = useDev((st) => st.xyStyle);
-  const why = blocker(s, useDev((st) => st.idn?.fw), useDev((st) => st.model));
+  const model = useDev((st) => st.model), why = blocker(s, useDev((st) => st.idn?.fw), model);
   const choose = (on: boolean) => {
     const { set, patch } = useDev.getState();
-    if (on) patch('scope', { sweep: 'AUTO', tb: Math.min(s.tb, XY_TB_MAX) });
+    if (on) patch('scope', { sweep: 'AUTO', tb: Math.min(s.tb, xyTbMax(model)) });
     set({ xy: on });
   };
   return (

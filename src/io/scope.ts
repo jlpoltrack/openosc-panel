@@ -1,12 +1,12 @@
 // Oscilloscope: settings read/write, windowed frame fetch, the live loop, run control, CSV.
-import { fwHas, isBand, isRolling, LINK_LABEL, oneInput, PERSIST_INFINITE, TIMEBASES, TRIG_READ_TYPES, VDIV_MV, vdiv, type TrigWhen } from '../device';
+import { fwHas, isBand, isRolling, LINK_LABEL, oneInput, PERSIST_INFINITE, TRIG_READ_TYPES, vdiv, type TrigWhen } from '../device';
 import { addMeas, mathFrame, type MathOp, measure, phaseDelay, pretrigIdx, refsFromCsv, trigShift, xyPair, type Frame, type Meas, type MeasStat, type RecordWindow, type Refs } from '../dsp';
 import { sleep, swapChan, type Reply, type Run } from '../link';
 import { addRecord, clearPersistence, newPersistence } from '../persist';
 import { sigrokSession } from '../srzip';
 import { mathShown, useDev, type State } from '../store';
 import { enterDecoder, readDecoder } from './decoder';
-import { alive, ctl, download, errText, fail, finite, get, link, nearest, now, num, on, onOff, remote, set } from './core';
+import { alive, board, ctl, download, errText, fail, finite, get, link, nearest, now, num, on, onOff, remote, set } from './core';
 
 type Scope = State['scope'];
 type Status = State['scopeStatus'];
@@ -34,7 +34,7 @@ const withRef = (ch: 0 | 1, f: Frame | null): Refs => (ch ? [scopeData.refs[0], 
 export function freezeRef(ch: 0 | 1) {
   const f = scopeData.frames.find((x) => x.ch === ch), r = scopeData.record, s = get().scope;
   if (!f) return false;
-  const shift = r && !isRolling(s) ? trigShift(f, r.samples, s.trig.pos) : 0;
+  const shift = r && !isRolling(s, get().model) ? trigShift(f, r.samples, s.trig.pos) : 0;
   scopeData.refs = withRef(ch, { ...f, xorig: f.xorig - shift, volts: f.volts.slice(), lo: f.lo?.slice(), hi: f.hi?.slice() });
   return true;
 }
@@ -143,7 +143,7 @@ export function scopeDiff(a: Scope, b: Scope): string[] {
     // ponytail: Rigol sign convention assumed (shown = v + offset); flip here if traces move the wrong way.
     if (scal || A.offsetDiv !== B.offsetDiv) c.push(`${n}:OFFS ${+((B.offsetDiv - B.shiftDiv) * vd).toPrecision(4)}`); // the meter's view shift stays (#64)
   });
-  if (a.tb !== b.tb) c.push(`TIM:SCAL ${TIMEBASES[b.tb]}`);
+  if (a.tb !== b.tb) c.push(`TIM:SCAL ${board().timebases[b.tb]}`);
   if (a.hoff !== b.hoff) c.push(`TIM:OFFS ${+b.hoff.toPrecision(4)}`);
   c.push(...trigDiff(a.trig, b.trig, qualTrig()));
   if (a.sweep !== b.sweep && b.sweep !== 'SING') c.push(`TRIG:SWE ${b.sweep}`);
@@ -365,7 +365,7 @@ function settingsOf(r: Settings, q: QualReply | null, view: string[]): Partial<S
       on: on(r[`d${n}` as 'd1']),
       coup: r[`c${n}` as 'c1'] === 'AC' ? 'AC' as const : 'DC' as const,
       probe: Number.isFinite(probe) ? probe : c.probe,
-      vdivMv: Number.isFinite(vd) && Number.isFinite(probe) ? nearest(VDIV_MV, (vd / probe) * 1000) : c.vdivMv,
+      vdivMv: Number.isFinite(vd) && Number.isFinite(probe) ? nearest(board().vdivMv, (vd / probe) * 1000) : c.vdivMv,
       offsetDiv: Number.isFinite(offs) && vd > 0 ? +(offs / vd + shiftDiv).toFixed(2) : c.offsetDiv,
       shiftDiv,
     };
@@ -373,7 +373,7 @@ function settingsOf(r: Settings, q: QualReply | null, view: string[]): Partial<S
   const tb = num(r.tb);
   return {
     ch: [ch(0), ch(1)],
-    ...(Number.isFinite(tb) ? { tb: TIMEBASES.indexOf(nearest(TIMEBASES, tb)) } : {}),
+    ...(Number.isFinite(tb) ? { tb: board().timebases.indexOf(nearest(board().timebases, tb)) } : {}),
     ...(Number.isFinite(num(r.hoff)) ? { hoff: num(r.hoff) } : {}),
     trig: {
       ...cur.trig,
@@ -476,7 +476,7 @@ export function parseFrame(bin: Uint8Array, swapped = false): Frame[] {
 // `zoom` (a stopped record's, heldZoom): that window instead, cut the same way.
 export function screenWindow(samples: number, interval: number, origin0: number, s: Pick<Scope, 'tb'> & { trig: Pick<Scope['trig'], 'pos'> }, zoom: View | null = null) {
   if (zoom) return cut(samples, zoom.start, zoom.len);
-  const pos = s.trig.pos / 100, len = (10 * TIMEBASES[s.tb]) / interval, S = Math.round(len);
+  const pos = s.trig.pos / 100, len = (10 * board().timebases[s.tb]) / interval, S = Math.round(len);
   const idx = Math.round(-origin0 / interval), trig = idx > 0 ? idx : pretrigIdx(samples, s.trig.pos);
   return cut(samples, trig - pos * (S < samples && len + 3 > LIVE_PTS ? S : len), len); // whole samples: placed by S
 }
@@ -588,7 +588,7 @@ function geoKey() {
 
 // How long a fresh record can take: its own duration, or the screen at the timebase now set (a
 // change not yet applied leaves the old record's geometry, e.g. 10 ms/div → 1 s/div).
-const recordMs = (geo: Geo) => 1000 * Math.max(geo.samples * geo.interval, 10 * TIMEBASES[get().scope.tb]);
+const recordMs = (geo: Geo) => 1000 * Math.max(geo.samples * geo.interval, 10 * board().timebases[get().scope.tb]);
 
 // Both channels of one acquisition in one block (firmware ≥ 0.21.9). `view` (0.22.7): WAV:VIEW? sends `pts`
 // min/max pairs in the same format but releases the record once staged, so the meter keeps capturing while
@@ -921,9 +921,9 @@ function persistRecord(got: Frame[], fresh: boolean) {
     clearPersist();
     return;
   }
-  if (!fresh || !st.persist || st.xy || heldZoom(st) || isRolling(st.scope)) return;
+  if (!fresh || !st.persist || st.xy || heldZoom(st) || isRolling(st.scope, st.model)) return;
   const settingMs = st.persist === PERSIST_INFINITE ? Infinity : st.persist;
-  addRecord(scopeData.persist, got, st.scope, st.scopeInterp, persistOf.runMs - persistOf.at, settingMs);
+  addRecord(scopeData.persist, got, st.scope, st.model, st.scopeInterp, persistOf.runMs - persistOf.at, settingMs);
   persistOf.at = persistOf.runMs;
 }
 

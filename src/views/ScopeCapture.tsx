@@ -3,7 +3,7 @@
 import { clsx } from 'clsx';
 import { ChevronRight, Play, Square, StepForward } from 'lucide-react';
 import { useEffect, useRef } from 'react';
-import { ONE_INPUT, oneInput, TIMEBASES, VDIV_MV, XY_TB_MAX } from '../device';
+import { MODELS, ONE_INPUT, oneInput, xyTbMax } from '../device';
 import { fmtTime } from '../format';
 import * as io from '../io';
 import { useDev, type Channel, type ScopeFold } from '../store';
@@ -97,12 +97,12 @@ export function Coupling({ i }: { i: 0 | 1 }) {
 
 export function HorizontalFold() {
   const s = useDev((st) => st.scope);
-  const xy = useDev((st) => st.xy);
-  const tb = TIMEBASES[s.tb];
+  const xy = useDev((st) => st.xy), model = useDev((st) => st.model);
+  const tb = MODELS[model].timebases[s.tb];
   return (
     <Fold title="Horizontal" summary={`${fmtTime(tb)}/div · ${fmtTime(s.hoff)}`} {...useFold('hor')}>
       <div className="space-y-3">
-        <Stepper label="Time/div" value={s.tb} count={xy ? XY_TB_MAX + 1 : TIMEBASES.length} display={fmtTime(tb)} onChange={(tb) => setScope({ tb })} />
+        <Stepper label="Time/div" value={s.tb} count={xy ? xyTbMax(model) + 1 : MODELS[model].timebases.length} display={fmtTime(tb)} onChange={(tb) => setScope({ tb })} />
         <Slider label="Offset" value={s.hoff / tb} min={-5} max={5} step={0.1} show={fmtTime(s.hoff)} onChange={(d) => setScope({ hoff: d * tb })} />
       </div>
     </Fold>
@@ -146,16 +146,16 @@ export function useScopeKeys(say: (m: string) => void, channels: boolean) {
       const slider = (e.target as Element).matches('input[type="range"]'); // its own arrow keys
       const dialog = document.querySelector('[role="dialog"]') !== null; // the Measure picker
       if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || field || dialog || st.shot || st.lease || st.link !== 'connected') return;
-      const s = st.scope, i = sel.current, arrow = e.key.startsWith('Arrow');
+      const s = st.scope, i = sel.current, arrow = e.key.startsWith('Arrow'), { timebases, vdivMv } = MODELS[st.model];
       if (arrow && slider) return;
       const step = (k: number, n: number, d: number) => Math.min(n - 1, Math.max(0, k + d));
       const vdiv = (d: number) => {
         if (!s.ch[i].on) return say(`CH${i + 1} is off`);
         const ch = [...s.ch] as [Channel, Channel];
-        ch[i] = { ...ch[i], vdivMv: VDIV_MV[step(VDIV_MV.indexOf(ch[i].vdivMv), VDIV_MV.length, d)] };
+        ch[i] = { ...ch[i], vdivMv: vdivMv[step(vdivMv.indexOf(ch[i].vdivMv), vdivMv.length, d)] };
         st.patch('scope', { ch });
       };
-      const tb = (d: number) => st.patch('scope', { tb: step(s.tb, st.xy ? XY_TB_MAX + 1 : TIMEBASES.length, d) });
+      const tb = (d: number) => st.patch('scope', { tb: step(s.tb, st.xy ? xyTbMax(st.model) + 1 : timebases.length, d) });
       const once = (f: () => void) => { if (!e.repeat) f(); };
       const act: Record<string, () => void> = {
         ' ': () => once(() => void (st.scopeStatus.stat === 'STOP' ? io.scopeRun() : io.scopeStop())),

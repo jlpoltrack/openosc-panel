@@ -1,12 +1,13 @@
 // Shared I/O plumbing: the one Link, command batches with error check, device → store
 // without echo, and loop control. Instrument modules build on this; index.ts wires them up.
-import type { Profile } from '../device';
+import { MODELS, type Profile } from '../device';
 import { headOf, Link, type Line } from '../link';
 import { useDev, type State } from '../store';
 
 export const link = new Link();
 export const get = useDev.getState;
 export const set = (p: Partial<State>) => useDev.setState(p);
+export const board = () => MODELS[get().model]; // the connected board's limits and steps
 export const now = () => performance.now();
 export const num = (s: string) => parseFloat(s);
 export const on = (s: string) => s === '1' || s.toUpperCase() === 'ON';

@@ -6,7 +6,7 @@ import { ctl, fail, finite, get, link, on, onOff, remote, set } from './core';
 
 type Gen = State['gen'];
 const PROF = { DED: 'DEDicated', LOW: 'LOW', HIGH: 'HIGH', CUST: 'CUSTom' } as const;
-export const SHAPE_CMD = { SIN: 'SINusoid', SQU: 'SQUare', TRI: 'TRIangle', HALF: 'HALF', POS: 'POSitive', RAMP: 'RAMP' } as const;
+export const SHAPE_CMD = { SIN: 'SINusoid', SQU: 'SQUare', TRI: 'TRIangle', HALF: 'HALF', POS: 'POSitive', RAMP: 'RAMP', PULS: 'PULSe' } as const;
 const funcCmd = (f: GenFunc) => `SOUR:FUNC ${f === 'ARB' ? 'ARBitrary' : SHAPE_CMD[f]}`;
 
 // Leaving AWG for a shape at `freq`. Under AWG, SOUR:FREQ sets AWG's rate, and the built-in frequency the meter
@@ -47,7 +47,7 @@ export function genDiff(a: Gen, b: Gen, model: Model): string[] {
   const { levels, amplitude } = MODELS[model];
   // ZT706S: the amplitude cap depends on shape and frequency, so a lower amplitude goes first
   // and a higher one last (the firmware refuses a combination over the cap with -221/-222).
-  const amp = amplitude && a.amp !== b.amp ? [`SOUR:VOLT ${b.amp.toFixed(1)}`] : [];
+  const amp = amplitude && a.amp !== b.amp ? [`SOUR:VOLT ${b.amp.toFixed(amplitude.dp)}`] : [];
   const rest = GEN_SETTERS.filter(([k, , only]) => a[k] !== b[k] && (!only || levels)).map(([, cmd]) => cmd(b));
   return [...(b.amp < a.amp ? amp : []), ...shapeAndFreq(a, b, model), ...(b.amp > a.amp ? amp : []), ...rest];
 }

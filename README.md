@@ -155,6 +155,9 @@ open the [live app](https://fyfar.github.io/openosc-panel/) in the free **Bluefy
   [ZT702S port of OpenOSC](https://github.com/bve/OpenOSC-ZT702S) (0.23.19-702s or newer): one input, a
   square-only generator (0.1 Hz to 5 MHz) at a fixed logic level of about 3 V, no Bode. What it lacks stays
   on screen, greyed out, with a tooltip saying why. Tested by a ZT702S owner; reports welcome.
+- The **Owon HDS25S** works with the FreeHDS firmware, which takes OpenOSC's commands under its own name and
+  USB IDs: two inputs, one 8000-point record, 5 ns to 10 s/div, a generator to 25 MHz (sine, square, ramp and
+  pulse, amplitude in Vpp) and Bode. Not yet tested on the device; reports welcome.
 - **The latest OpenOSC is recommended.** From 0.21.9 the scope updates about three times faster,
   short glitches stay visible on long captures, and the measurements come from the device
   itself. 0.22.12 speeds up the scope again and lets you set up the decoder from the panel.

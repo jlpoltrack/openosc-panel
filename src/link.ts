@@ -3,7 +3,7 @@
 // The firmware answers one command at a time from a 256-byte reply buffer, so everything
 // goes through one FIFO chain. Replies are text lines or IEEE 488.2 `#<n><len>` blocks.
 
-import type { LinkKind } from './device';
+import { familyOf, type LinkKind } from './device';
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -15,8 +15,11 @@ const IN_FLIGHT = 4; // the firmware parser's queue (scpi/parser.cpp)
 // USB never: a busy meter (Auto, CONF) is silent too, and an unplugged cable closes the port by itself.
 const DEAD_SYNCS = 4;
 
-export const VID = 0x0483;
+const VID = 0x0483;
 const PID = 0x572a;
+// OpenOSC's, then FreeHDS's (Owon HDS25S: its main image and loader both enumerate as 1209:0002).
+const IDS = [{ usbVendorId: VID, usbProductId: PID }, { usbVendorId: 0x1209, usbProductId: 0x0002 }];
+export const PORT_FILTERS = [{ usbVendorId: VID }, IDS[1]];
 
 // The panel never touches firmware (owner rule): nothing reaches MMEMory:UPLoad (image upload) or
 // SYSTem:RECovery (restart into Recovery, install). Headers resolve as the firmware parser builds them
@@ -284,7 +287,7 @@ export class Link {
   }
 
   // A reply that arrives after its query timed out would answer the next query, and every later
-  // one, shifted by one. So: ask *IDN? and skip whatever comes first until the OpenOSC answer.
+  // one, shifted by one. So: ask *IDN? and skip whatever comes first until the OpenOSC (or FreeHDS) answer.
   // Then a mark of this try's own (*ESE, unused by the panel, 0.20+), sent once an *IDN? answer is in (not
   // with it: the parser's 4-line queue may still hold the failed batch): over a stalled link an earlier try's
   // answer lands late, and taken for this one's it would leave one reply over for good.
@@ -308,7 +311,7 @@ export class Link {
     for (let marked = false; ;) {
       const r = await this.next(Math.max(1, end - performance.now()));
       if (idn && r.text === mark) return idn;
-      idn = r.text?.startsWith('OpenOSC') ? r.text : null;
+      idn = r.text && familyOf(r.text) ? r.text : null;
       if (!idn || marked) continue;
       marked = true;
       end = performance.now() + 1000;
@@ -342,5 +345,5 @@ export class Link {
 
 export const matches = (p: SerialPort) => {
   const i = p.getInfo();
-  return i.usbVendorId === VID && i.usbProductId === PID;
+  return IDS.some((id) => i.usbVendorId === id.usbVendorId && i.usbProductId === id.usbProductId);
 };

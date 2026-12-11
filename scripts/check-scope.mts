@@ -6,7 +6,7 @@ import { ctl, link, remote, runLoop, stopLoop } from '../src/io/core.ts';
 import '../src/io/index.ts'; // the store → SCPI subscription, as in the app
 import { clearRef, exportScope, freezeRef, heldZoom, nextZoom, scopeData, scopeDiff, scopeLoop, scopeRun, scopeSingle, screenWindow, swapGrouped, zoomScope } from '../src/io/scope.ts';
 import { setWorkspace, useDev } from '../src/store.ts';
-import { PERSIST_INFINITE, TIMEBASES, XY_TB_MAX } from '../src/device.ts';
+import { PERSIST_INFINITE, TIMEBASES, xyTbMax } from '../src/device.ts';
 import { ACQ_SETT_FIELDS, ACQ_STAT_FIELDS, type Answer, check, distinct, enc, fakeDecoder, fakePort, grouped, IDN, passed, tableDevice, until } from './fake-device.mts';
 
 // --- record zoom: the window of a stopped record in the screenWindow shape; 1-2-5 steps around the pointer, an
@@ -573,7 +573,7 @@ await withScope({ fft: false, fw: '0.22.15' }, async (s) => {
   await until(() => previews(s.dev.written.slice(at)) >= 2 && !scopeData.math, 'MATH off: previews again, no MATH frame');
   useDev.setState({ math: MATH_ON });
   s.cfg['TIM:SCAL?'] = '0.2';
-  await until(() => useDev.getState().scope.tb > XY_TB_MAX, '200 ms/div read back');
+  await until(() => useDev.getState().scope.tb > xyTbMax('ZT703S'), '200 ms/div read back');
   await sleep(1200);
   const mode = s.dev.written.filter((c) => c.startsWith('WAV:POIN:MODE')).at(-1); // sent only when it changes
   assert.ok(scopeData.math === null && mode === 'WAV:POIN:MODE PEAK', `MATH at 200 ms/div: not shown, PEAK reads as without it (${mode})`);

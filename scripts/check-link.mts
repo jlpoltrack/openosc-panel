@@ -1168,5 +1168,35 @@ function parMeter(c: string, m: Par): Answer {
   check(2);
 }
 
+// --- FreeHDS (an Owon HDS25S): its own USB IDs and *IDN?, the OpenOSC level from SYST:CAP? OPENOSC for every
+// FW gate, the profile from SYST:MODE?, the board without the SOUR:VOLT? probe, and a profile switch in place.
+{
+  const freehds = (screen: string) => {
+    const replies: Record<string, string> = { '*IDN?': 'FreeHDS,HDS25S,HDS0001,0.19.0', 'SYST:CAP?': 'MODEL=HDS25S,FW=0.19.0,OPENOSC=0.23.7,CHAN=2,REC=8000,INTL=AUTO' };
+    const dev = fakePort((c) => {
+      if (c.startsWith('SYST:MODE ')) return (screen = c.endsWith('DMM') ? 'DMM' : 'SCOP'), null;
+      return c === 'SYST:MODE?' ? screen : (replies[c] ?? (c.includes('?') ? '0' : null));
+    });
+    (dev.port as unknown as { getInfo: () => SerialPortInfo }).getInfo = () => ({ usbVendorId: 0x1209, usbProductId: 0x0002 });
+    fakeSerial(dev.port);
+    useDev.setState({ link: 'disconnected', mode: 'gen', model: 'ZT703S', fwWarn: null, error: null });
+    return dev;
+  };
+  const dev = freehds('SCOP');
+  await connect();
+  const { link: state, model, profile, idn, fwWarn } = useDev.getState();
+  assert.deepEqual({ state, model, profile, idn, fwWarn }, { state: 'connected', model: 'HDS25S', profile: 'DS1052', idn: { model: 'HDS25S', serial: 'HDS0001', fw: '0.23.7', freehds: '0.19.0' }, fwWarn: null });
+  assert.ok(!dev.written.includes('SOUR:VOLT?'), 'no board probe: FreeHDS runs on the HDS25S only');
+  await setMode('dmm');
+  assert.deepEqual([useDev.getState().link, useDev.getState().profile, useDev.getState().idn?.fw], ['connected', 'XDM1041', '0.23.7'], 'switched in place, level kept');
+  assert.ok(dev.written.includes('SYST:MODE DMM'));
+  await disconnect();
+  freehds('DMM');
+  await connect();
+  assert.equal(useDev.getState().profile, 'XDM1041', 'on the meter screen at connect');
+  await disconnect();
+  check(5);
+}
+
 await Promise.all([lateAfterResync, deadLink]);
 passed('check-link');

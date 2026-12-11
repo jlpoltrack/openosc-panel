@@ -5,7 +5,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { FW, fwHas, genSummary, workspaceBlocker, LINK_LABEL, MODELS, NO_BODE, reconnectMs, shownWorkspace, signalQuality, signalText, signalWarning, SWITCH_MS, WORKSPACES, type LinkKind, type Mode, type Workspace } from './device';
+import { FW, fwHas, fwText, genSummary, workspaceBlocker, LINK_LABEL, MODELS, NO_BODE, reconnectMs, shownWorkspace, signalQuality, signalText, signalWarning, SWITCH_MS, WORKSPACES, type LinkKind, type Mode, type Workspace } from './device';
 import * as io from './io';
 import { setWorkspace, THEMES, unsavedData, useDev } from './store';
 import { setTheme } from './theme';
@@ -128,7 +128,7 @@ function Header() {
         <span className="flex items-center gap-1.5 text-xs">
           <span className={clsx('h-2 w-2 rounded-full', link === 'connected' ? 'bg-success' : 'animate-pulse bg-amber')} />
           <span className={link === 'connected' ? 'text-success' : 'text-amber'}>{link === 'connected' ? 'Connected' : 'Re-enumerating…'}</span>
-          <span className="text-muted max-md:hidden" title={idn ? `Serial ${idn.serial}` : undefined}>{model} · OpenOSC {idn?.fw ?? '?'} · {profile}</span>
+          <span className="text-muted max-md:hidden" title={idn ? `Serial ${idn.serial}` : undefined}>{model} · {fwText(idn)} · {profile}</span>
         </span>
         <Btn active={remote} tone={remote ? 'amber' : 'neutral'} onClick={() => void io.setRemote(!remote)} title="SYST:REM — lock the device keys">
           {remote ? <Lock size={13} /> : <LockOpen size={13} />} {remote ? 'Remote' : 'Local'}
@@ -347,7 +347,7 @@ function ConnectScreen() {
           <div className="-my-0.5 ml-auto flex"><ThemePicker /></div>
         </div>
         <div className="rounded-lg border border-border bg-panel p-5">
-          <h1 className="text-xl font-semibold">Connect your ZT702S, ZT703S or ZT706S</h1>
+          <h1 className="text-xl font-semibold">Connect your ZT702S, ZT703S, ZT706S or HDS25S</h1>
           <p className="mt-1 text-sm text-muted">Multimeter, oscilloscope, generator and Bode analysis in the browser. No drivers.</p>
           {choices.length > 1 && kind && (
             <Seg
@@ -394,7 +394,7 @@ function Checklist({ kind, away }: { kind: LinkKind; away: boolean }) {
       : [<>Wireless Module with <b>Bluetooth LE</b> on: <span className="text-muted">Settings → Wireless Module</span></>, <>Pair with the PIN the meter shows</>];
   return (
     <ul className="mt-4 space-y-2 text-sm">
-      {[<>OpenOSC firmware {FW.min} or newer</>, ...items].map((item, i) => (
+      {[<>OpenOSC firmware {FW.min} or newer (HDS25S: FreeHDS)</>, ...items].map((item, i) => (
         <li key={i} className="flex gap-2"><span className="text-success">✓</span> <span>{item}</span></li>
       ))}
     </ul>

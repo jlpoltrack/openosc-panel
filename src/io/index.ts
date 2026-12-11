@@ -2,9 +2,9 @@
 // SCPI sync subscription, and system commands. Instruments live in ./dmm ./scope ./gen ./bode,
 // shared plumbing (link, ctl, remote, loop control) in ./core. Timings measured on a real ZT703S
 // are cited inline.
-import { capsModel, fwHas, LINK_LABEL, nextSignal, oneInput, parseSwap, rssiOf, SIGNAL_NONE, PROFILE_OF, RECONNECT_MS, reconnectMs, type LinkKind, type Mode, type Profile } from '../device';
+import { capsField, capsModel, familyOf, fwHas, LINK_LABEL, nextSignal, oneInput, parseSwap, rssiOf, SIGNAL_NONE, modeProfile, PROFILE_OF, RECONNECT_MS, reconnectMs, type LinkKind, type Mode, type Profile } from '../device';
 import { stopDmmLog } from '../dmmlog';
-import { matches, sleep, VID, type Transport } from '../link';
+import { matches, PORT_FILTERS, sleep, type Transport } from '../link';
 import { blePipe, pickBle, wifiUrl, wsPipe } from '../transports';
 import { useDev, type State } from '../store';
 import { applying, ctl, current, errText, fail, get, type Key, lastSent, link, localAt, now, on, onOff, runLoop, serves, set, stopLoop } from './core';
@@ -119,11 +119,11 @@ async function openWireless(open: () => Promise<Transport>, probe = true) {
 
 async function handshake(probe: boolean) {
   const idn = await link.identify();
-  if (!idn) { await link.close(); throw new Error('No OpenOSC reply to *IDN?'); }
+  if (!idn) { await link.close(); throw new Error('No OpenOSC or FreeHDS reply to *IDN?'); }
   link.onClose = onLinkClosed;
   // par: read again before a switch that needs it (SYST:PAR?), never at connect.
   link.swapped = false;
-  set({ ...identity(idn), via: link.kind, par: false, signal: SIGNAL_NONE, voltWarn: null });
+  set({ ...(await identity(idn, probe)), via: link.kind, par: false, signal: SIGNAL_NONE, voltWarn: null });
   if (probe) await probeBoard();
   await readSwap();
 }
@@ -135,9 +135,14 @@ async function readSwap() {
   if (fwHas(idn?.fw, 'v023') && !oneInput(model)) link.swapped = parseSwap(await link.q('SYST:SET? "display.swap_channels"').catch(() => ''));
 }
 
-function identity(idn: string) {
+// OpenOSC names its profile in *IDN?. FreeHDS gives the OpenOSC level it answers in SYST:CAP? OPENOSC, read with
+// the board (`caps`; a profile switch keeps it), and its profile in SYST:MODE?.
+async function identity(idn: string, caps = false) {
   const [, model, serial, fw] = idn.split(',');
-  return { idn: { model, serial, fw }, profile: (model === 'XDM1041' ? 'XDM1041' : 'DS1052') as Profile };
+  if (familyOf(idn) !== 'freehds') return { idn: { model, serial, fw }, profile: (model === 'XDM1041' ? 'XDM1041' : 'DS1052') as Profile };
+  const level = caps || get().idn?.freehds === undefined ? capsField(await link.q('SYST:CAP?').catch(() => ''), 'OPENOSC') : get().idn?.fw;
+  const profile = modeProfile(await link.q('SYST:MODE?').catch(() => '')) ?? get().profile;
+  return { idn: { model, serial, fw: level ?? '', freehds: fw }, profile };
 }
 
 // *IDN? names only the emulated instrument. SOUR:VOLT (module amplitude) exists on the ZT706S
@@ -147,6 +152,7 @@ function identity(idn: string) {
 // resync and ask again; never clear, the ZT703S, whose limits are the lower ones. On the 0.23 level
 // SYST:CAP? names the board; a reply without a known MODEL (a leftover one too) falls back to the probe.
 async function probeBoard() {
+  if (get().idn?.freehds !== undefined) return set({ model: 'HDS25S' }); // FreeHDS runs on the HDS25S only
   if (fwHas(get().idn?.fw, 'v023')) {
     const model = capsModel(await link.q('SYST:CAP?').catch(() => ''));
     if (model) return set({ model });
@@ -197,7 +203,7 @@ async function pickPort() {
       }
     }
   }
-  await openPort(await navigator.serial!.requestPort({ filters: [{ usbVendorId: VID }] }));
+  await openPort(await navigator.serial!.requestPort({ filters: PORT_FILTERS }));
 }
 
 export async function connect(kind: LinkKind = 'usb') {
@@ -380,16 +386,16 @@ async function switchProfile(want: Profile) {
 // Wi-Fi / Bluetooth: the meter's USB re-enumerates but the wireless session stays (upstream esp32c3 README):
 // *IDN? names the new profile once the switch is done (~0.2 s without an answer meanwhile). A link that
 // drops on the way is reopened once.
-// A profile switch re-enumerates USB, except on the ZT702S: one serial session there (its port's
+// A profile switch re-enumerates USB, except on the ZT702S and HDS25S: one serial session there (the ZT702S port's
 // usb/instrument_usb.hpp profileChanged does nothing), so it switches in place, as over Wi-Fi.
-const reenumerates = () => link.kind === 'usb' && get().model !== 'ZT702S';
+const reenumerates = () => link.kind === 'usb' && get().model !== 'ZT702S' && get().model !== 'HDS25S';
 
 async function waitProfile(want: Profile, gone: () => boolean) {
   for (const end = now() + PROFILE_WAIT_MS; now() < end && !gone(); await sleep(80)) {
     if (link.closed && link.kind !== 'usb') await reopenWireless(end - now(), false, gone); // USB: a ZT702S unplugged mid-switch fails below
     if (get().profile === want) return;
-    const idn = await link.identify(1);
-    if (idn && identity(idn).profile === want) return void set(identity(idn));
+    const idn = await link.identify(1), next = idn && (await identity(idn));
+    if (next && next.profile === want) return void set(next);
   }
   if (!gone()) throw new Error('the meter did not switch profile');
 }
@@ -426,7 +432,7 @@ async function readSignal() {
 }
 
 async function followProfile(idn: string) {
-  const next = identity(idn);
+  const next = await identity(idn);
   if (reenumerates() || switching || get().link !== 'connected' || next.profile === get().profile) return;
   const mine = session;
   set({ link: 'reconnecting' }); // the overlay; setMode and another follow wait for 'connected'

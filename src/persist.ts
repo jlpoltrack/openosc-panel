@@ -3,7 +3,7 @@
 // screen's 10 × 8 divisions (256 rows ≈ the ADC's ~214 levels on screen: finer rows only stripe between codes).
 // A finite setting halves the weights every half of it, as the meter, so a trace seen once is gone at the
 // setting; Infinite never fades. Memory is the grids alone, whatever the session length.
-import { vdiv } from './device';
+import { vdiv, type Model } from './device';
 import { eachColumn, eachJoinedPoint, joins, timeWindow, type Frame, type Interp } from './dsp';
 import type { State } from './store';
 
@@ -37,9 +37,9 @@ export function clearPersistence(p: Persistence) {
 
 // One record's frames (one per shown channel), drawn on the screen as `s` places them. `dtMs`: running time since
 // the previous record (the caller pauses it while stopped); `settingMs`: the persistence, Infinity for Infinite.
-export function addRecord(p: Persistence, frames: Frame[], s: State['scope'], interp: Interp, dtMs: number, settingMs: number) {
+export function addRecord(p: Persistence, frames: Frame[], s: State['scope'], model: Model, interp: Interp, dtMs: number, settingMs: number) {
   if (!frames.length) return;
-  const { t0, span } = timeWindow(s, frames[0], null);
+  const { t0, span } = timeWindow(s, frames[0], null, model);
   const factor = 0.5 ** (fadedMs(p, dtMs, settingMs) / (settingMs / 2));
   for (const f of frames) {
     const c = f.ch, grid = p.grids[c];

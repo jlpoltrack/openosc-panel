@@ -78,12 +78,12 @@ export const TIMEBASES = [
   1, 2, 5, 10, 20,
 ];
 
-// Roll runs with Auto sweep from 200 ms/div (wiki: Oscilloscope → Roll mode), Edge trigger only
-// (firmware request.hpp rolling(): a qualified type takes finite records).
-export const isRolling = (s: { roll: boolean; sweep: string; tb: number; trig: { type: string } }) =>
-  s.roll && s.sweep === 'AUTO' && TIMEBASES[s.tb] >= 0.2 && s.trig.type === 'EDGE';
+// Roll runs with Auto sweep from 200 ms/div (wiki: Oscilloscope → Roll mode; the board's rollFrom), Edge trigger
+// only (firmware request.hpp rolling(): a qualified type takes finite records).
+export const isRolling = (s: { roll: boolean; sweep: string; tb: number; trig: { type: string } }, model: Model) =>
+  s.roll && s.sweep === 'AUTO' && MODELS[model].timebases[s.tb] >= MODELS[model].rollFrom && s.trig.type === 'EDGE';
 // The meter's X-Y caps the timebase at 100 ms/div (firmware trace_move.hpp MaximumTimebaseNs: Roll starts above).
-export const XY_TB_MAX = TIMEBASES.indexOf(100e-3);
+export const xyTbMax = (model: Model) => MODELS[model].timebases.indexOf(100e-3);
 
 // Scope persistence in ms, the meter's list (ui/scope/control_properties.cpp Persistences); its Infinite is 65535.
 export const PERSIST_INFINITE = 65535;
@@ -95,10 +95,10 @@ export const VDIV_MV = [20, 40, 50, 100, 200, 500, 1000, 2000, 2500, 5000, 10000
 // Probe ratios the firmware takes (CHANn:PROB); 20 and 200 from the 0.22 level (acquisition/probe_attenuation.hpp).
 const PROBES = [1, 10, 50, 100, 500, 1000, 10000];
 const PROBES_V022 = [1, 10, 20, 50, 100, 200, 500, 1000, 10000];
-export const probesFor = (fw: string | undefined) => (fwHas(fw, 'v022') ? PROBES_V022 : PROBES);
-export const MEM_DEPTHS = [65536, 131072, 262144, 524288];
+export const probesFor = (fw: string | undefined, model: Model) => MODELS[model].probes ?? (fwHas(fw, 'v022') ? PROBES_V022 : PROBES);
+const MEM_DEPTHS = [65536, 131072, 262144, 524288];
 
-export type Shape = 'SIN' | 'SQU' | 'TRI' | 'HALF' | 'POS' | 'RAMP';
+export type Shape = 'SIN' | 'SQU' | 'TRI' | 'HALF' | 'POS' | 'RAMP' | 'PULS';
 export const SHAPES: { id: Shape; label: string }[] = [
   { id: 'SIN', label: 'Sine' },
   { id: 'SQU', label: 'Square' },
@@ -106,6 +106,7 @@ export const SHAPES: { id: Shape; label: string }[] = [
   { id: 'HALF', label: 'Half sine' },
   { id: 'POS', label: 'Positive sine' },
   { id: 'RAMP', label: 'Ramp' },
+  { id: 'PULS', label: 'Pulse' }, // HDS25S: its duty is SOUR:PULS:DCYC; the square stays at 50 %
 ];
 // The generator's function: a built-in shape, or the arbitrary waveform (AWG) loaded on the meter.
 export type GenFunc = Shape | 'ARB';
@@ -136,55 +137,95 @@ export const decidesHigh = (t: { type: TrigType; slope: 'POS' | 'NEG' }) => (t.t
 
 // Per-model limits, from OpenOSC 0.21.7 source (generator/waveform.hpp, generator/capabilities.hpp,
 // module_wave.cpp, acquisition/interleave.hpp) and the wiki's Supported Devices / Signal Generator.
-// The boards share scope timebases, V/div steps, DMM functions and the SCPI dialects; DMM ranges
+// The ZT boards share scope timebases, V/div steps, DMM functions and the SCPI dialects; DMM ranges
 // and resolution come from the device itself. ZT706S values are the firmware's nominal ones:
 // upstream marks that board "not yet run on hardware". ZT702S: the one-channel port
 // (bve/OpenOSC-ZT702S, SYST:CAP? MODEL=ZT702S,CHAN=1,GEN=PIN,DMM=9999,INTL=NONE, no BODE), measured on an XE-702S.
-export type Model = 'ZT702S' | 'ZT703S' | 'ZT706S';
+// HDS25S: the Owon HDS25S on FreeHDS firmware (familyOf below; SYST:CAP? MODEL=HDS25S,CHAN=2,REC=8000,INTL=AUTO)
+// with its own scope steps; values from FreeHDS's source and docs, not yet run with this panel.
+export type Model = 'ZT702S' | 'ZT703S' | 'ZT706S' | 'HDS25S';
 // SYST:CAP? (0.23 level): `KEY=value` fields, MODEL the board. null: no MODEL, or one this panel doesn't know.
+export const capsField = (reply: string, key: string) => reply.split(',').find((f) => f.startsWith(`${key}=`))?.slice(key.length + 1).trim();
 export function capsModel(reply: string): Model | null {
-  const model = reply.split(',').find((f) => f.startsWith('MODEL='))?.slice('MODEL='.length).trim();
-  return model === 'ZT702S' || model === 'ZT703S' || model === 'ZT706S' ? model : null;
+  const model = capsField(reply, 'MODEL');
+  return model === 'ZT702S' || model === 'ZT703S' || model === 'ZT706S' || model === 'HDS25S' ? model : null;
 }
+
+// Firmware families. OpenOSC: *IDN? `OpenOSC,DS1052|XDM1041,<serial>,<version>`, its profile the second field.
+// FreeHDS (always an HDS25S): `FreeHDS,HDS25S,<serial>,<its own version>`; it answers OpenOSC's commands at the
+// level SYST:CAP? OPENOSC names, which every FW gate reads, and SYST:MODE? (SCOP, DMM, GEN) says its profile.
+type Family = 'openosc' | 'freehds';
+export const familyOf = (idn: string): Family | null => (idn.startsWith('OpenOSC') ? 'openosc' : idn.startsWith('FreeHDS,') ? 'freehds' : null);
+export const fwText = (idn: { fw: string; freehds?: string } | null) => (idn?.freehds ? `FreeHDS ${idn.freehds}` : `OpenOSC ${idn?.fw ?? '?'}`);
+// FreeHDS's SYST:MODE?: the profile its screen serves; null on the generator screen (the profile stays as it was).
+export const modeProfile = (reply: string): Profile | null => (/^SCOP/i.test(reply) ? 'DS1052' : /^DMM/i.test(reply) ? 'XDM1041' : null);
+// What the ZT boards share: the steps above, Roll from 200 ms/div, probes by firmware level, OUTP:STAR RESTore.
+const ZT_BOARD = { timebases: TIMEBASES, vdivMv: VDIV_MV, rollFrom: 0.2, probes: null, restore: true };
 export const MODELS: Record<Model, {
   maxHz: Record<Shape, number>; // 0: the shape doesn't exist on this model
   minHz: number;
-  duty: { min: number; max: number; step: number };
+  duty: { min: number; max: number; step: number; shape?: Shape }; // SOUR:PULS:DCYC, the square's unless `shape`
   levels: boolean; // ZT703S: DAC level profiles / codes / square drive
-  amplitude: boolean; // ZT706S: SOUR:VOLT, 0.1 V steps
+  amplitude: { min: number; max: number | null; dp: number } | null; // SOUR:VOLT (V) in 10^-dp steps; max null: ampLimit. ZT706S: its module
+  restore: boolean; // OUTP:STAR RESTore
   counts: number;
   channels: 1 | 2; // scope inputs (SYST:CAP? CHAN)
   bode: boolean; // a sine generator and two channels
   interleave: boolean; // ACQ:INT (SYST:CAP? INTL)
-  depths: number[]; // ACQ:MDEP choices, the whole budget (two channels share it)
+  depths: number[]; // ACQ:MDEP choices, the whole budget (two channels share it); one: the fixed record
+  timebases: number[]; // TIM:SCAL steps; the store's `tb` indexes these
+  vdivMv: number[]; // CHANn:SCAL steps at the input
+  rollFrom: number; // s/div where Roll starts
+  probes: number[] | null; // CHANn:PROB; null: by firmware level (probesFor)
   arb: { minPts: number; maxPts: number; maxRate: number } | null; // AWG table and S/s (firmware docs/AWG.md)
 }> = {
   ZT702S: {
     // A logic-level square (about 3 V) on the probe terminal from a timer: SOUR:FUNC takes SQU only, 0.1 Hz to 5 MHz.
-    maxHz: { SIN: 0, SQU: 5_000_000, TRI: 0, HALF: 0, POS: 0, RAMP: 0 },
+    maxHz: { SIN: 0, SQU: 5_000_000, TRI: 0, HALF: 0, POS: 0, RAMP: 0, PULS: 0 },
     minHz: 0.1,
     duty: { min: 0, max: 100, step: 0.5 },
-    levels: false, amplitude: false, counts: 9999,
-    channels: 1, bode: false, interleave: false, depths: [4096, 8192, 16384, 32768], arb: null,
+    levels: false, amplitude: null, counts: 9999,
+    channels: 1, bode: false, interleave: false, depths: [4096, 8192, 16384, 32768], ...ZT_BOARD, arb: null,
   },
   ZT703S: {
     // Sine at exactly 344 kHz is rejected on hardware, so the UI ceiling sits just below.
-    maxHz: { SIN: 343_999, SQU: 1_000_000, TRI: 100_000, HALF: 129_000, POS: 294_000, RAMP: 100_000 },
+    maxHz: { SIN: 343_999, SQU: 1_000_000, TRI: 100_000, HALF: 129_000, POS: 294_000, RAMP: 100_000, PULS: 0 },
     minHz: 0.001,
     duty: { min: 0, max: 100, step: 0.5 },
-    levels: true, amplitude: false, counts: 25000,
-    channels: 2, bode: true, interleave: true, depths: MEM_DEPTHS,
+    levels: true, amplitude: null, counts: 25000,
+    channels: 2, bode: true, interleave: true, depths: MEM_DEPTHS, ...ZT_BOARD,
     // The DAC ceiling on the fastest clock: 6.25 MS/s at 200 MHz (USB), 10 MS/s at 280/360 MHz (wireless links
     // may run those). Above the running clock's ceiling the meter refuses with -222.
     arb: { minPts: 2, maxPts: 1024, maxRate: 10_000_000 },
   },
   ZT706S: {
-    maxHz: { SIN: 10_000_000, SQU: 2_000_000, TRI: 2_000_000, HALF: 2_000_000, POS: 2_000_000, RAMP: 200_000 },
+    maxHz: { SIN: 10_000_000, SQU: 2_000_000, TRI: 2_000_000, HALF: 2_000_000, POS: 2_000_000, RAMP: 200_000, PULS: 0 },
     minHz: 1,
     duty: { min: 1, max: 100, step: 0.1 },
-    levels: false, amplitude: true, counts: 66000,
-    channels: 2, bode: true, interleave: true, depths: MEM_DEPTHS,
+    levels: false, amplitude: { min: 0, max: null, dp: 1 }, counts: 66000,
+    channels: 2, bode: true, interleave: true, depths: MEM_DEPTHS, ...ZT_BOARD,
     arb: { minPts: 20, maxPts: 255, maxRate: 200_000_000 },
+  },
+  HDS25S: {
+    // FPGA DDS (src/gen.h, gen.c): no triangle or half sines, a pulse; any frequency above 0 (1 mHz shown).
+    maxHz: { SIN: 25_000_000, SQU: 10_000_000, TRI: 0, HALF: 0, POS: 0, RAMP: 1_000_000, PULS: 10_000_000 },
+    minHz: 0.001,
+    duty: { min: 1, max: 99, step: 1, shape: 'PULS' },
+    // Vpp at the load, 10 mV-5 V (2.5 V into 50 Ω: OUTP:LOAD); the output is always off at power-up.
+    levels: false, amplitude: { min: 0.01, max: 5, dp: 2 }, restore: false, counts: 20000,
+    // One 8000-point record a channel; no ACQ:INT: it interleaves CH1 alone up to 2 µs/div by itself.
+    channels: 2, bode: true, interleave: false, depths: [8000],
+    // src/timebase.c (Roll from 100 ms/div), src/scope.c ranges, CHANn:PROB in src/zoyi_scpi.c.
+    timebases: [
+      5e-9, 10e-9, 20e-9, 50e-9, 100e-9, 200e-9, 500e-9,
+      1e-6, 2e-6, 5e-6, 10e-6, 20e-6, 50e-6, 100e-6, 200e-6, 500e-6,
+      1e-3, 2e-3, 5e-3, 10e-3, 20e-3, 50e-3, 100e-3, 200e-3, 500e-3,
+      1, 2, 5, 10,
+    ],
+    vdivMv: [10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000],
+    rollFrom: 0.1, probes: [1, 10, 100, 1000],
+    // 2-1024 points (8 DDS table entries each at 1024); 20 MS/s keeps 2 points at the 10 MHz square limit
+    arb: { minPts: 2, maxPts: 1024, maxRate: 20_000_000 },
   },
 };
 
@@ -193,6 +234,10 @@ export const oneInput = (model: Model) => MODELS[model].channels === 1;
 export const ONE_INPUT = 'The ZT702S has one input';
 export const SQUARE_ONLY = 'The ZT702S generator plays a square only';
 export const NO_BODE = 'Bode needs a sine generator and CH2: the ZT702S has neither';
+export const AUTO_INTERLEAVE = 'The HDS25S interleaves CH1 alone by itself, up to 2 µs/div';
+// The Waveform buttons: OpenOSC's six, the ones a board lacks greyed with why, and Pulse where a board plays it.
+export const genShapes = (model: Model) => SHAPES.filter((s) => s.id !== 'PULS' || MODELS[model].maxHz.PULS > 0);
+export const noShape = (model: Model, label: string) => (model === 'ZT702S' ? SQUARE_ONLY : `The ${model} generator has no ${label.toLowerCase()}`);
 // AWG over SCPI: OpenOSC 0.22.1, gated at the panel's 0.22 level. null: available; else why not.
 export const arbBlocker = (model: Model, fw: string | undefined): string | null =>
   !MODELS[model].arb ? SQUARE_ONLY : fwHas(fw, 'v022') ? null : `The arbitrary waveform needs OpenOSC ${FW.v022} or newer`;
@@ -265,10 +310,10 @@ export const HALVED_NOTE = 'Generator on: scope max sample rate is halved while 
 
 // Top of a Bode sweep: the sine limit, on the ZT706S also capped by the amplitude set.
 export const bodeMaxHz = (model: Model, volts: number, fw: string | undefined) =>
-  Math.min(genMaxHz(model, fw).SIN, MODELS[model].amplitude ? sineMaxAt(volts) : Infinity);
+  Math.min(genMaxHz(model, fw).SIN, model === 'ZT706S' ? sineMaxAt(volts) : Infinity);
 
 // A Bode point's timebase: at least 4 periods on the 10 divisions.
-export const bodeTimebase = (f: number) => TIMEBASES.find((t) => t * 10 >= 4 / f) ?? TIMEBASES.at(-1)!;
+export const bodeTimebase = (f: number, model: Model) => MODELS[model].timebases.find((t) => t * 10 >= 4 / f) ?? MODELS[model].timebases.at(-1)!;
 
 // Estimated sweep time (s), fitted on a ZT703S (0.21.14): per point the settle plus 3 records
 // (r = 10 × the timebase at 32 768 per channel), each arriving every 2r below 1 s and r + ~1.2 s above,
@@ -276,7 +321,7 @@ export const bodeTimebase = (f: number) => TIMEBASES.find((t) => t * 10 >= 4 / f
 // Wi-Fi / Bluetooth (2048-sample points, ZT703S 0.22.20): records about one apart, 2.5 records + 0.2 s after
 // the settle (1 Hz 17.9 s, 13 Hz 1.7, ≥ 80 Hz 0.2–0.4; a 1 s record, 4 Hz, took 6.7 s: the meter's 1 s wait).
 export const bodeEta = (plan: number[], model: Model, via: LinkKind = 'usb') => plan.reduce((s, f) => {
-  const r = 10 * bodeTimebase(f), settle = Math.max(0.08, 5 / f);
+  const r = 10 * bodeTimebase(f, model), settle = Math.max(0.08, 5 / f);
   const point = via === 'usb' ? Math.max(0.5, settle + 3 * (r + Math.min(r, 1.2))) : settle + 2.5 * r + 0.2;
   return s + point + (model === 'ZT706S' ? 0.6 : 0);
 }, 0);

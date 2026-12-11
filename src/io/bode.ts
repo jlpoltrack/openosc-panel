@@ -1,9 +1,9 @@
 // Bode: host-side sweep. Generator sine → DUT; CH1 = DUT input, CH2 = DUT output.
-import { bodeMaxHz, bodeRangeError, bodeSweepPlan, bodeTimebase, fwHas, genMaxHz, MEM_DEPTHS, reconnectMs, TRIG_READ_TYPES, VDIV_MV, type Model } from '../device';
+import { bodeMaxHz, bodeRangeError, bodeSweepPlan, bodeTimebase, fwHas, genMaxHz, reconnectMs, TRIG_READ_TYPES, type Model } from '../device';
 import { bodeTone, extent, type Frame } from '../dsp';
 import { sleep } from '../link';
 import type { State } from '../store';
-import { ctl, errText, fail, get, link, nearest, num, on, onOff, serves, set } from './core';
+import { board, ctl, errText, fail, get, link, nearest, num, on, onOff, serves, set } from './core';
 import { filesIdle } from './files';
 import { readGen, SHAPE_CMD, toSine } from './gen';
 import { byKey, fetchChannel, forgetWav, QUAL_Q, readScopeReplies, SETTINGS_Q, STATUS_Q, wavRun } from './scope';
@@ -16,11 +16,11 @@ import { byKey, fetchChannel, forgetWav, QUAL_Q, readScopeReplies, SETTINGS_Q, S
 // the ADC codes. An edge at 0 V, rising, no noise reject: the AC-coupled CH1 sine crosses it every period,
 // so Auto never waits out its budget. ACQ:MDEP is points per enabled channel (the firmware picks the
 // smallest memory budget covering it), so it is set after both channels are on: half the smallest budget
-// per channel keeps a record about the 10 divisions.
+// per channel keeps a record about the 10 divisions. A board with one fixed record (HDS25S) gets no ACQ:MDEP.
 export const sweepScope = (qual: boolean) => [
   ...(qual ? ['TRIG:MODE EDGE'] : []),
   'CHAN1:DISP ON', 'CHAN2:DISP ON', 'CHAN1:COUP AC', 'CHAN2:COUP AC', 'CHAN1:OFFS 0', 'CHAN2:OFFS 0',
-  'ACQ:ROLL OFF', `ACQ:MDEP ${MEM_DEPTHS[0] / 2}`, 'TIM:OFFS 0',
+  'ACQ:ROLL OFF', ...(board().depths.length > 1 ? [`ACQ:MDEP ${board().depths[0] / 2}`] : []), 'TIM:OFFS 0',
   'TRIG:EDGE:SOUR CHAN1', 'TRIG:EDGE:SLOP POS', 'TRIG:EDGE:NREJ OFF', 'TRIG:EDGE:LEV 0', 'TRIG:SWE AUTO', 'RUN',
 ];
 // The timebase only when it moves (1-2-5 steps: every few points). Each command is a device pass, ~24 ms
@@ -42,7 +42,7 @@ export function scopeRestore(s: Saved): string[] {
   // ACQ:MDEP? is the samples per enabled channel (258 048 of a 256K budget on one, 126 976 on two): back
   // to the budget, then per channel again for the channels the restore turns on.
   const chans = Math.max(1, +on(s.d1) + +on(s.d2));
-  const depth = n(s.mdep) === null ? [] : [`ACQ:MDEP ${nearest(MEM_DEPTHS, num(s.mdep) * chans) / chans}`];
+  const depth = n(s.mdep) === null || board().depths.length < 2 ? [] : [`ACQ:MDEP ${nearest(board().depths, num(s.mdep) * chans) / chans}`];
   return [
     `CHAN1:DISP ${onOff(on(s.d1))}`, `CHAN2:DISP ${onOff(on(s.d2))}`, ...coup('CHAN1:COUP', s.c1), ...coup('CHAN2:COUP', s.c2),
     ...(n(s.roll) === null ? [] : [`ACQ:ROLL ${onOff(on(s.roll))}`]), ...depth,
@@ -74,7 +74,7 @@ export function rerange(frames: Frame[], vdiv: number[], probe: number[]): numbe
   return frames.map((fr, i) => {
     const { mn, mx } = extent(fr.volts);
     const peak = Math.max(Math.abs(mn), Math.abs(mx)), pp = mx - mn;
-    const steps = VDIV_MV.map((m) => (m * probe[i]) / 1000);
+    const steps = board().vdivMv.map((m) => (m * probe[i]) / 1000);
     const idx = steps.indexOf(nearest(steps, vdiv[i]));
     const seen = Math.max(pp, fr.scale?.yinc ?? 0);
     const lowest = () => steps.findIndex((s) => peak / s <= CLIP_DIV);
@@ -184,7 +184,7 @@ async function freshPair(recordMs: number) {
 // One point. A channel that clips or is tiny is re-ranged and the point retried, up to a walk of the
 // whole list (clipping goes up one step at a time). Null when no clean pair came, or it never settled.
 async function measurePoint(f: number, tb: number, vdiv: number[], probe: number[]) {
-  for (let attempt = 0; attempt < VDIV_MV.length; attempt++) {
+  for (let attempt = 0; attempt < board().vdivMv.length; attempt++) {
     // 32 768 per channel: a record lasts 10 × the timebase and arrives every ≤ 2 of that (ZT703S, 0.21.14).
     const pair = await freshPair(20_000 * tb);
     if (!pair) return null;
@@ -200,8 +200,8 @@ async function measurePoint(f: number, tb: number, vdiv: number[], probe: number
 // Throws (ending the sweep) when the device refuses the point or the generator stopped by itself:
 // the firmware halts the output on a DAC underrun (-240) and the pin then carries something else.
 async function sweepPoint(f: number, vdiv: number[], probe: number[], prevF?: number) {
-  const tb = bodeTimebase(f);
-  await send(pointCmds(f, tb, prevF && bodeTimebase(prevF)), `refused at ${Math.round(f)} Hz`);
+  const tb = bodeTimebase(f, get().model);
+  await send(pointCmds(f, tb, prevF && bodeTimebase(prevF, get().model)), `refused at ${Math.round(f)} Hz`);
   await sleep(Math.max(80, 5000 / f)); // settle: ≥ 5 periods
   if (!ours()) throw new Error('disconnected');
   const p = await measurePoint(f, tb, vdiv, probe);
@@ -281,7 +281,7 @@ export async function bodeSweep() {
     // range alike (different ranges disagree by up to 0.5 dB on a ZT703S), and from there a small signal
     // jumps straight to its range while a clipping one climbs a step per record.
     const probe = [num(saved.p1) || 1, num(saved.p2) || 1];
-    const vdiv = probe.map((p) => nearest(VDIV_MV.map((m) => (m * p) / 1000), p));
+    const vdiv = probe.map((p) => nearest(board().vdivMv.map((m) => (m * p) / 1000), p));
     forgetWav();
     // From AWG a first SOUR:FREQ would set AWG's rate (-221 with no table): toSine leaves it first.
     const sine = toSine(g0.shape, model, freqs[0]);

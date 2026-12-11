@@ -1,7 +1,7 @@
 import { clsx } from 'clsx';
 import { AudioWaveform, ChevronDown, Crosshair, Eraser, FileUp, Info, Download, FileSpreadsheet, History, ImageDown, Keyboard, ListChecks, RotateCcw, Snowflake, Sparkles, Waves, Zap, ZoomIn, type LucideIcon } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { genHalvesScope, HALVED_NOTE, interleaveBlockers, isRolling, MODELS, ONE_INPUT, oneInput, probesFor, TIMEBASES, vdiv, VDIV_MV } from '../device';
+import { AUTO_INTERLEAVE, genHalvesScope, HALVED_NOTE, interleaveBlockers, isRolling, MODELS, ONE_INPUT, oneInput, probesFor, vdiv, type Model } from '../device';
 import { approxFreq, timeWindow, type Interp, type Refs } from '../dsp';
 import { fmtStable, fmtTime, fmtVolt } from '../format';
 import * as io from '../io';
@@ -138,15 +138,15 @@ function zoomText(st: State): string | null {
   const k = io.screenWindow(r.samples, r.interval, r.origin0, st.scope).len / z.len;
   return `${fmtTime((z.len * r.interval) / 10)}/div · zoom ×${k >= 10 ? Math.round(k) : +k.toPrecision(2)}`;
 }
-const tdivText = (st: State) => zoomText(st) ?? `${fmtTime(TIMEBASES[st.scope.tb])}/div`;
+const tdivText = (st: State) => zoomText(st) ?? `${fmtTime(MODELS[st.model].timebases[st.scope.tb])}/div`;
 
 function PlotHeader({ s, srate, halved }: { s: State['scope']; srate: number; halved: boolean }) {
-  const tdiv = useDev(tdivText), zoomed = useDev((st) => io.heldZoom(st) !== null);
+  const tdiv = useDev(tdivText), zoomed = useDev((st) => io.heldZoom(st) !== null), model = useDev((st) => st.model);
   return (
     <div className="pointer-events-none absolute inset-x-0 top-0 z-10 flex justify-between px-3 py-1.5 font-mono text-[11px] text-muted">
       <span>
         <span className={clsx(zoomed && 'text-accent')}>{tdiv}</span> · {fmtSps(srate)}{halved && <span className="text-amber" title={HALVED_NOTE}> (GEN: max /2)</span>} · {(s.mdepth / 1024).toFixed(0)}K pts
-        {!isRolling(s) && s.mdepth / srate > 1 && <CaptureAge />}
+        {!isRolling(s, model) && s.mdepth / srate > 1 && <CaptureAge />}
       </span>
       <span>T {trigText(s.trig)}</span>
     </div>
@@ -316,10 +316,10 @@ function InterleaveState({ requested, state }: { requested: State['scope']['inte
 }
 
 function ChannelBody({ i, c, onChange }: { i: 0 | 1; c: Channel; onChange: (p: Partial<Channel>) => void }) {
-  const color = CH_COLOR[i], probes = useDev((s) => probesFor(s.idn?.fw));
+  const color = CH_COLOR[i], probes = useDev((s) => probesFor(s.idn?.fw, s.model)), steps = useDev((s) => MODELS[s.model].vdivMv);
   return (
     <div className={clsx('space-y-3', !c.on && 'pointer-events-none opacity-40')}>
-      <Stepper label="Volts/div" value={VDIV_MV.indexOf(c.vdivMv)} count={VDIV_MV.length} display={fmtVolt(vdiv(c))} color={color} onChange={(k) => onChange({ vdivMv: VDIV_MV[k] })} />
+      <Stepper label="Volts/div" value={steps.indexOf(c.vdivMv)} count={steps.length} display={fmtVolt(vdiv(c))} color={color} onChange={(k) => onChange({ vdivMv: steps[k] })} />
       {/* Screen position; the meter takes ±4 div of analog offset around its own view shift (shiftDiv). */}
       <Slider label={c.shiftDiv ? `Position (meter view ${c.shiftDiv > 0 ? '+' : ''}${c.shiftDiv.toFixed(2)})` : 'Position'} value={c.offsetDiv}
         {...offsetRange(c)} step={OFFSET_STEP} reset={c.shiftDiv} show={`${c.offsetDiv.toFixed(2)} div`} color={color} onChange={(offsetDiv) => onChange({ offsetDiv })} />
@@ -363,12 +363,12 @@ function AcquisitionBody({ s, set }: { s: State['scope']; set: (p: Partial<State
   const model = useDev((st) => st.model);
   const halved = genHalvesScope(model, useDev((st) => st.gen));
   const { depths: memory, interleave } = MODELS[model];
-  const depths = memory.map((d) => (s.ch[0].on && s.ch[1].on ? d / 2 : d));
-  const why = interleave ? undefined : ONE_INPUT; // INTL=NONE
+  const depths = memory.map((d) => (s.ch[0].on && s.ch[1].on && memory.length > 1 ? d / 2 : d)); // a fixed record is each channel's
+  const why = interleave ? undefined : oneInput(model) ? ONE_INPUT : AUTO_INTERLEAVE; // INTL=NONE or AUTO
   return (
     <div className="space-y-3">
       <Row label="Points / channel">
-        <Select label="Memory depth" value={depths.reduce((b, d) => (Math.abs(d - s.mdepth) < Math.abs(b - s.mdepth) ? d : b))} options={depths.map((d) => ({ id: d, label: `${d / 1024}K` }))} onChange={(mdepth) => set({ mdepth })} />
+        <Select label="Memory depth" value={depths.reduce((b, d) => (Math.abs(d - s.mdepth) < Math.abs(b - s.mdepth) ? d : b))} options={depths.map((d) => ({ id: d, label: d % 1024 ? `${d / 1000}k` : `${d / 1024}K` }))} onChange={(mdepth) => set({ mdepth })} />
       </Row>
       <Row label="Sample rate"><span className="font-mono">{fmtSps(status.srate)}</span></Row>
       {halved && <p className="flex gap-1.5 text-[11px] text-amber"><Info size={13} className="shrink-0" /> {HALVED_NOTE}</p>}
@@ -376,14 +376,14 @@ function AcquisitionBody({ s, set }: { s: State['scope']; set: (p: Partial<State
       <Interpolation />
       <Row label="CH1 interleave">
         <Seg
-          size="xs" value={interleave ? s.interleave : 'OFF'} onChange={(interleave) => set({ interleave })}
+          size="xs" value={interleave ? s.interleave : why === ONE_INPUT ? 'OFF' : 'AUTO'} onChange={(interleave) => set({ interleave })}
           options={[{ id: 'OFF', label: 'Off', disabled: !interleave, title: why }, { id: 'ON', label: 'On', disabled: !interleave || s.ch[1].on, title: why }, { id: 'AUTO', label: 'Auto', disabled: !interleave, title: why }]}
         />
       </Row>
       {interleave ? <>
         <InterleaveState requested={s.interleave} state={status.interleave} />
         <p className="text-[11px] text-muted">On: CH1 at 200 MSa/s with CH2 off{model === 'ZT703S' ? ' (experimental on the ZT703S)' : ''}. Auto: CH1 alone at 10 or 25 ns/div.</p>
-      </> : <p className="text-[11px] text-muted">{ONE_INPUT}: no interleave.</p>}
+      </> : <p className="text-[11px] text-muted">{why}{why === ONE_INPUT && ': no interleave'}.</p>}
     </div>
   );
 }
@@ -400,8 +400,8 @@ function Interpolation() {
 }
 
 // The cursor readouts (panel and PNG): ΔT and 1/ΔT, ΔV per channel on.
-function cursorCells(mode: CursorMode, c: Cur, s: State['scope'], zoom: State['zoom']) {
-  const dt = Math.abs((c.b - c.a) * timeWindow(s, io.scopeData.frames[0], zoom).span);
+function cursorCells(mode: CursorMode, c: Cur, s: State['scope'], model: Model, zoom: State['zoom']) {
+  const dt = Math.abs((c.b - c.a) * timeWindow(s, io.scopeData.frames[0], zoom, model).span);
   const cells: { key: string; l: string; v: number; unit: string }[] = [];
   if (hasT(mode)) cells.push({ key: 'dt', l: 'ΔT', v: dt, unit: 's' }, { key: '1dt', l: '1/ΔT', v: dt ? 1 / dt : NaN, unit: 'Hz' });
   if (hasV(mode)) s.ch.forEach((ch, i) => ch.on && cells.push({ key: `dv${i}`, l: `ΔV CH${i + 1}`, v: Math.abs(c.yb - c.ya) * 8 * vdiv(ch), unit: 'V' }));
@@ -410,7 +410,7 @@ function cursorCells(mode: CursorMode, c: Cur, s: State['scope'], zoom: State['z
 
 // A cursor drag re-renders only this panel, not the whole Scope view.
 function Measurements({ cur, onDrag, onPick }: { cur: React.RefObject<Cur>; onDrag: React.RefObject<() => void>; onPick: () => void }) {
-  const s = useDev((st) => st.scope);
+  const s = useDev((st) => st.scope), model = useDev((st) => st.model);
   const zoom = useDev(io.heldZoom);
   const { cursors, fft } = useShown();
   useFrameTick(); // ΔT follows the frame's span
@@ -433,7 +433,7 @@ function Measurements({ cur, onDrag, onPick }: { cur: React.RefObject<Cur>; onDr
         {fft && <SpectrumReadout />}
         {cursors !== 'OFF' && (
           <Columns className="border-t border-border pt-1.5 text-accent" head={<span className="font-bold" title="drag the lines on the plot">CUR</span>}>
-            {cursorCells(cursors, cur.current, s, zoom).map((m) => <M key={m.key} l={m.l} v={fmt(m.key, m.v, m.unit, 4)} />)}
+            {cursorCells(cursors, cur.current, s, model, zoom).map((m) => <M key={m.key} l={m.l} v={fmt(m.key, m.v, m.unit, 4)} />)}
           </Columns>
         )}
       </div>
@@ -477,7 +477,7 @@ function useWheelZoom(ref: React.RefObject<HTMLCanvasElement | null>) {
 // only when something drawn changed: a new frame array, the settings, the cursors, the canvas size.
 // Zoomed: hidden and kept (its grid is of the normal screen). Roll (entered by a sweep change, which doesn't clear
 // it): nothing added, so nothing shown.
-const persistShown = (st: State) => st.persist !== 0 && !io.heldZoom(st) && !isRolling(st.scope);
+const persistShown = (st: State) => st.persist !== 0 && !io.heldZoom(st) && !isRolling(st.scope, st.model);
 
 function useDrawLoop(ref: React.RefObject<HTMLCanvasElement | null>, cur: React.RefObject<Cur>) {
   useEffect(() => {
@@ -490,7 +490,7 @@ function useDrawLoop(ref: React.RefObject<HTMLCanvasElement | null>, cur: React.
       const now = [io.scopeData.frames, io.scopeData.refs, io.scopeData.math, math, st.math, st.scope, zoom, st.cursors, st.xy, st.xyStyle, st.scopeInterp, st.theme, persist, io.scopeData.persist.version, k.a, k.b, k.ya, k.yb, c.clientWidth, c.clientHeight, devicePixelRatio];
       if (now.every((v, i) => v === last[i])) return;
       last = now;
-      draw(c, st.scope, io.scopeData.frames, io.scopeData.refs, math ? { frame: io.scopeData.math, ...st.math } : null, k, st.cursors, st.xy ? st.xyStyle : null, zoom, st.scopeInterp, io.scopeData.record?.samples ?? 0, persist);
+      draw(c, st.scope, st.model, io.scopeData.frames, io.scopeData.refs, math ? { frame: io.scopeData.math, ...st.math } : null, k, st.cursors, st.xy ? st.xyStyle : null, zoom, st.scopeInterp, io.scopeData.record?.samples ?? 0, persist);
     };
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
@@ -544,7 +544,7 @@ function pngLines(g: CanvasRenderingContext2D, width: number, withFft: boolean, 
   if (!xy) io.scopeData.refs.forEach((r, i) => r && add([`R${i + 1} (dashed): reference on CH${i + 1}'s scale`], ' ', colors().ch[i]));
   const persist = !xy && persistShown(st) ? persistPngText() : null;
   if (persist) add([persist], ' ', colors().muted);
-  const cells = cursorCells(cursors, cur, s, io.heldZoom(st));
+  const cells = cursorCells(cursors, cur, s, st.model, io.heldZoom(st));
   if (cells.length) add(['CUR', ...cells.map((m) => `${m.l} ${fmtStable(m.v, m.unit, 4).text}`)], '   ', colors().accent);
   if (withFft) {
     const fft = fftPngText();

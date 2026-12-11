@@ -2,7 +2,7 @@
 // scope measurements and generator command order. Run: `npm run check`.
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
-import { arbBlocker, genHalvesScope, SQUARE_ONLY, bodeEta, bodePlan, capsModel, nextSignal, rssiOf, signalText, signalWarning, SIGNAL_NONE, bodeRangeError, bodeSlow, bodeSweepPlan, decidesHigh, dmmFormatter, dmmLimits, dmmScale, hazard, fwAtLeast, fwHas, genMaxHz, interleaveBlockers, probesFor, scaleFor, shownWorkspace, TIMEBASES, VDIV_MV, WORKSPACES, DEC_DEFAULTS, DEC_FIELDS, DEC_PROTOCOLS, decArg, decFields, decOptions, decProtocols, decReadFields, decRefusal, decValue, MODELS, ONE_INPUT, oneInput, SHAPES, type TrigType } from '../src/device.ts';
+import { arbBlocker, genHalvesScope, SQUARE_ONLY, bodeEta, bodePlan, bodeTimebase, capsField, capsModel, familyOf, genShapes, isRolling, modeProfile, xyTbMax, nextSignal, rssiOf, signalText, signalWarning, SIGNAL_NONE, bodeRangeError, bodeSlow, bodeSweepPlan, decidesHigh, dmmFormatter, dmmLimits, dmmScale, hazard, fwAtLeast, fwHas, genMaxHz, interleaveBlockers, probesFor, scaleFor, shownWorkspace, TIMEBASES, VDIV_MV, WORKSPACES, DEC_DEFAULTS, DEC_FIELDS, DEC_PROTOCOLS, decArg, decFields, decOptions, decProtocols, decReadFields, decRefusal, decValue, MODELS, ONE_INPUT, oneInput, SHAPES, type TrigType } from '../src/device.ts';
 import { decDiff, decMatch, parseDecCsv, parseDecRes, ws2812Led } from '../src/io/decoder.ts';
 import { dmmRangeText, dmmValueText, fmtCharge, fmtStable, fmtTime, type DmmFormat, parseHz, parseSI, startsFreqEntry } from '../src/format.ts';
 import { addMeas, addStat, pointTime, triggered, approxFreq, bodeResults, emptyStats, FFT_WINDOWS, fftNotes, fftSpanHz, bodeTone, findPeak, histogram, spanAtLeast, unwrapPhase, measure, mathFrame, mathScaleNear, MATH_SCALES, phaseDelay, peakIn, peakNear, spectrum, spectrumOf, stdDev, windowExtent, heldIdx, interpAt, trigShift, INTERPS, refsFromCsv, xyAxis, xyPair, type FftWindow, type Frame, type MeasStat } from '../src/dsp.ts';
@@ -665,6 +665,31 @@ assert.deepEqual(SHAPES.filter((s) => MODELS.ZT702S.maxHz[s.id] > 0).map((s) => 
   assert.deepEqual([why('ZT702S'), why('ZT703S')], [ONE_INPUT, 'MATH needs CH1 and CH2 on']);
 }
 checks += 9;
+// Firmware families: OpenOSC by its *IDN?, FreeHDS (an Owon HDS25S) by its own, its OpenOSC level in SYST:CAP? OPENOSC.
+assert.deepEqual(['OpenOSC,DS1052,T,0.23.7', 'FreeHDS,HDS25S,T,0.19.0', 'FreeHDS', 'OWON,HDS25S,T,1.0', ''].map(familyOf), ['openosc', 'freehds', null, null, null]);
+const CAP_HDS25S = 'MODEL=HDS25S,FW=0.19.0,OPENOSC=0.23.7,CHAN=2,REC=8000,INTL=AUTO,PAR=0,UPL=0,INST=0,DATA=WAVE;ENV;VIEW;MEAS;DEC;CONT;MENU;FILES;CLOCK;VWARN;RSSI;REF,CAL=ZERO';
+assert.deepEqual([capsModel(CAP_HDS25S), capsField(CAP_HDS25S, 'OPENOSC'), capsField(CAP_HDS25S, 'FW'), capsField(CAP_0_23_10, 'OPENOSC')], ['HDS25S', '0.23.7', '0.19.0', undefined]);
+assert.deepEqual(['SCOP', 'DMM', 'GEN', 'NAN', ''].map(modeProfile), ['DS1052', 'XDM1041', null, null, null], 'SYST:MODE?: the generator screen keeps the profile');
+checks += 4;
+// Per-board scope steps: the ZT boards keep the lists they always had; the HDS25S has its own (FreeHDS timebase.c, scope.c).
+{
+  const ZT_TB = [10e-9, 25e-9, 50e-9, 100e-9, 250e-9, 500e-9, 1e-6, 2e-6, 5e-6, 10e-6, 20e-6, 50e-6, 100e-6, 200e-6, 500e-6,
+    1e-3, 2e-3, 5e-3, 10e-3, 20e-3, 50e-3, 100e-3, 200e-3, 500e-3, 1, 2, 5, 10, 20];
+  const ZT_VDIV = [20, 40, 50, 100, 200, 500, 1000, 2000, 2500, 5000, 10000];
+  for (const m of ['ZT702S', 'ZT703S', 'ZT706S'] as const) {
+    assert.deepEqual([MODELS[m].timebases, MODELS[m].vdivMv, MODELS[m].rollFrom, xyTbMax(m)], [ZT_TB, ZT_VDIV, 0.2, 21], m);
+    assert.deepEqual([probesFor('0.21.19', m), probesFor('0.22.15', m)], [[1, 10, 50, 100, 500, 1000, 10000], [1, 10, 20, 50, 100, 200, 500, 1000, 10000]], m);
+    assert.ok(!genShapes(m).some((g) => g.id === 'PULS') && MODELS[m].restore, `${m}: no pulse, OUTP:STAR RESTore`);
+  }
+  const H = MODELS.HDS25S;
+  assert.deepEqual([H.timebases.length, H.timebases[0], H.timebases.at(-1), H.timebases.indexOf(100e-3), xyTbMax('HDS25S')], [29, 5e-9, 10, 22, 22]);
+  assert.deepEqual([H.vdivMv, probesFor('0.23.7', 'HDS25S'), H.depths, H.channels, H.interleave], [[10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000], [1, 10, 100, 1000], [8000], 2, false]);
+  const sc = useDev.getState().scope, roll = { ...sc, roll: true, sweep: 'AUTO', trig: { ...sc.trig, type: 'EDGE' } };
+  assert.deepEqual([isRolling({ ...roll, tb: 22 }, 'HDS25S'), isRolling({ ...roll, tb: 21 }, 'HDS25S'), isRolling({ ...roll, tb: 22 }, 'ZT703S')], [true, false, true], 'Roll from 100 ms/div on the HDS25S, 200 ms/div on the ZT boards');
+  assert.deepEqual([bodeTimebase(1e6, 'HDS25S'), bodeTimebase(1e6, 'ZT703S'), bodeTimebase(0.01, 'HDS25S')], [500e-9, 500e-9, 10]);
+  assert.deepEqual([genShapes('HDS25S').map((g) => g.id).includes('PULS'), H.restore, H.amplitude], [true, false, { min: 0.01, max: 5, dp: 2 }], 'HDS25S: 5 Vpp at any shape and frequency (FreeHDS gen.h)');
+  checks += 13;
+}
 // Wireless signal: the meter's own grading (signal_levels.hpp) and the panel's warning (≤ -81 dBm or a stall).
 assert.deepEqual(['-60', '-61', '-75', '-76'].map((d) => signalText(+d)), ['-60 dBm (Good)', '-61 dBm (Fair)', '-75 dBm (Fair)', '-76 dBm (Weak)']);
 assert.deepEqual([rssiOf('-73,NAN,0', 'wifi'), rssiOf('-73,-58,0', 'ble'), rssiOf('-73,NAN,0', 'ble'), rssiOf('NAN,NAN,0', 'wifi'), rssiOf('', 'wifi')], [-73, -58, null, null, null]);
@@ -694,9 +719,9 @@ assert.deepEqual([rssiOf('-73,NAN,0', 'wifi'), rssiOf('-73,-58,0', 'ble'), rssiO
 }
 assert.deepEqual(interleaveBlockers(4 | 8 | 64), ['timebase', 'not CH1 alone', 'generator DAC']);
 // Probe picker: 20 and 200 from the 0.22 level only (the firmware refuses them before, -222).
-assert.deepEqual(probesFor('0.22.12'), [1, 10, 20, 50, 100, 200, 500, 1000, 10000]);
-assert.deepEqual(probesFor('0.21.19'), [1, 10, 50, 100, 500, 1000, 10000]);
-assert.deepEqual(probesFor('0.22.11'), probesFor(undefined), '0.22.11 is not the 0.22 level');
+assert.deepEqual(probesFor('0.22.12', 'ZT703S'), [1, 10, 20, 50, 100, 200, 500, 1000, 10000]);
+assert.deepEqual(probesFor('0.21.19', 'ZT703S'), [1, 10, 50, 100, 500, 1000, 10000]);
+assert.deepEqual(probesFor('0.22.11', 'ZT703S'), probesFor(undefined, 'ZT703S'), '0.22.11 is not the 0.22 level');
 checks += 3;
 checks += 6;
 
@@ -895,6 +920,9 @@ checks += 6;
   assert.deepEqual(genDiff(g, { ...g, low: 100, out: true }, 'ZT706S'), ['OUTP ON']);
   assert.deepEqual(genDiff(g, { ...g, low: 100, out: true }, 'ZT703S'), ['SOUR:LEV:LOW 100', 'OUTP ON']);
   checks += 6;
+  // HDS25S: Vpp in hundredths (a higher one after the shape, as above), a pulse shape, no DAC levels.
+  assert.deepEqual(genDiff({ ...g, amp: 1 }, { ...g, amp: 2.5, shape: 'PULS', low: 100 }, 'HDS25S'), ['SOUR:FUNC PULSe', 'SOUR:VOLT 2.50']);
+  checks++;
 }
 
 // --- AWG tables: the meter's CSV rules, presets spanning the code range, trace resampling, the block payload
@@ -996,6 +1024,12 @@ checks += 6;
   const two = (mdep: string) => scopeRestore({ ...saved, d2: '1', mdep }).find((c) => c.startsWith('ACQ:MDEP'));
   assert.deepEqual([two('3.2768e+4'), two('1.26976e+5'), two('2.58048e+5')], ['ACQ:MDEP 32768', 'ACQ:MDEP 131072', 'ACQ:MDEP 262144']);
   checks += 5;
+  // HDS25S: one fixed 8000-point record, so the sweep and its restore leave the depth alone.
+  const model = useDev.getState().model;
+  useDev.setState({ model: 'HDS25S' });
+  assert.ok(![...sweepScope(true), ...scopeRestore({ ...saved, mdep: '8000' })].some((c) => c.startsWith('ACQ:MDEP')), 'HDS25S: no ACQ:MDEP');
+  useDev.setState({ model });
+  checks++;
   for (const h of touched) assert.ok(restore.some((c) => head(c) === h), `restore misses ${h}`);
   assert.ok(restore.includes('TRIG:SWE NORM') && restore.includes('TRIG:EDGE:SOUR CHAN2') && restore.at(-1) === 'STOP', restore.join('; '));
   assert.ok(scopeRestore({ ...saved, swe: 'SINGle', stat: 'WAIT' }).at(-1) === 'SING', 'single is restored with SING');
@@ -1597,31 +1631,31 @@ for (const [type, volts, junction, what] of [
   const rowOf = (grid: Float32Array, r: number) => grid.subarray(r * PERSIST_COLS, (r + 1) * PERSIST_COLS);
   const hits = (grid: Float32Array) => grid.reduce((n, v) => n + (v ? 1 : 0), 0);
   const p = newPersistence(), g = p.grids[0];
-  addRecord(p, [flat(0)], s, 'linear', 0, 1000);
+  addRecord(p, [flat(0)], s, 'ZT703S', 'linear', 0, 1000);
   assert.equal(hits(g), PERSIST_COLS, 'a flat line fills one row');
   assert.ok(rowOf(g, 128).every((v) => v === 1), 'at 0 V: row 128, one hit a column');
-  addRecord(p, [flat(2)], s, 'linear', 500, 1000);
+  addRecord(p, [flat(2)], s, 'ZT703S', 'linear', 500, 1000);
   near(g[128 * PERSIST_COLS + 10], 0.5, 1e-6, 'setting 1 s: halved after 0.5 s running');
   near(g[64 * PERSIST_COLS + 10], 1, 1e-6, 'the new record at full weight (2 V: row 64)');
-  addRecord(p, [flat(2)], s, 'linear', 0, 1000);
+  addRecord(p, [flat(2)], s, 'ZT703S', 'linear', 0, 1000);
   near(g[128 * PERSIST_COLS + 10], 0.5, 1e-6, 'no running time (stopped): no fade');
-  addRecord(p, [flat(2)], s, 'linear', 500, 1000);
+  addRecord(p, [flat(2)], s, 'ZT703S', 'linear', 500, 1000);
   assert.equal(g[128 * PERSIST_COLS + 10], 0, 'a trace seen once is gone at the setting');
   assert.equal(p.records, 4, 'four records counted');
   clearPersistence(p);
   assert.ok(hits(g) === 0 && p.records === 0 && p.max[0] === 0, 'clear empties the grid and the count');
-  addRecord(p, [flat(0)], s, 'linear', 0, Infinity);
-  addRecord(p, [flat(2)], s, 'linear', 3.6e6, Infinity);
+  addRecord(p, [flat(0)], s, 'ZT703S', 'linear', 0, Infinity);
+  addRecord(p, [flat(2)], s, 'ZT703S', 'linear', 3.6e6, Infinity);
   near(g[128 * PERSIST_COLS + 10], 1, 0, 'Infinite: an hour later, full weight');
   clearPersistence(p);
-  addRecord(p, [flat(5)], s, 'linear', 0, Infinity);
+  addRecord(p, [flat(5)], s, 'ZT703S', 'linear', 0, Infinity);
   assert.equal(hits(g), 0, 'a signal past the top adds nothing (no bar along the edge)');
   const tall: Frame = { ...flat(0), lo: new Float32Array(1024).fill(-1), hi: new Float32Array(1024).fill(9) };
-  addRecord(p, [tall], s, 'linear', 0, Infinity);
+  addRecord(p, [tall], s, 'ZT703S', 'linear', 0, Infinity);
   assert.ok(rowOf(g, 0).every((v) => v === 1) && rowOf(g, 160).every((v) => v === 1) && rowOf(g, 161).every((v) => !v), 'a span past the top is cut at it: rows 0…160 (−1 V)');
   clearPersistence(p);
   const sparse: Frame = { ch: 1, seq: 0, xinc: 1e-3, xorig: 0, volts: Float32Array.of(0, 1, 0), win: { first: 0, end: 3, interval: 1e-3, start: 0, len: 3 } };
-  addRecord(p, [sparse], s, 'linear', 0, Infinity);
+  addRecord(p, [sparse], s, 'ZT703S', 'linear', 0, Infinity);
   const g2 = p.grids[1], col = (x: number) => { const r: number[] = []; for (let y = 0; y < PERSIST_ROWS; y++) if (g2[y * PERSIST_COLS + x]) r.push(y); return r; };
   assert.ok(Array.from({ length: 680 }, (_, x) => col(x + 1).length > 0).every(Boolean), 'a 3-sample frame fills the columns between samples');
   assert.ok(col(170).includes(112), 'half way up the joined line at column 170 (0.5 V: row 112)');
@@ -1635,7 +1669,7 @@ for (const [type, volts, junction, what] of [
   assert.equal(alpha(2), 48, 'a faded cell at the floor');
   assert.ok(out[3] === 0 && (out[0] & 0xffffff) === 0x0000ff, 'empty transparent, the colour kept');
   clearPersistence(p);
-  for (let i = 0; i < 200; i++) addRecord(p, [flat((i % 2) * 2)], s, 'linear', 16, 250);
+  for (let i = 0; i < 200; i++) addRecord(p, [flat((i % 2) * 2)], s, 'ZT703S', 'linear', 16, 250);
   const steady = g[64 * PERSIST_COLS + 10];
   assert.ok(steady > 4 && steady < 8 && p.max[0] === steady, `250 ms at a record every 16 ms: a steady weight (${steady}), neither piling up nor gone`);
   checks += 15;
