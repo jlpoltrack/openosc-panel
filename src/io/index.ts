@@ -17,7 +17,7 @@ import { flushScope, forgetWav, scopeLoop } from './scope';
 export { download } from './core';
 export { atLimit, dmmRec, liveReading, liveTrig, logMatches, setDmmFunc, setThermocouple, setTrig, shownFunc, startDmmLog, stopDmmLog } from '../dmmlog';
 export { clearDmmData, exportDmmLog, exportTestCsv } from './dmm';
-export { decDetails, decMatch, exportDecCsv, ws2812Led } from './decoder';
+export { decDetails, decMatch, exportDecCsv, sbusChannels, ws2812Led } from './decoder';
 export { discardSaved, restoreSaved } from './saved';
 export { clearPersist, clearRef, exportScope, FFT_MAX, freezeRef, heldZoom, loadRefCsv, resetMeasStats, resetZoom, WIRELESS_FFT_MAX, scopeAuto, scopeData, scopeForce, scopeRun, scopeSingle, scopeStop, screenWindow, setOverviewWidth, zoomScope } from './scope';
 export { bodeStop, bodeSweep } from './bode';
@@ -152,7 +152,7 @@ async function identity(idn: string, caps = false) {
 // resync and ask again; never clear, the ZT703S, whose limits are the lower ones. On the 0.23 level
 // SYST:CAP? names the board; a reply without a known MODEL (a leftover one too) falls back to the probe.
 async function probeBoard() {
-  if (get().idn?.freehds !== undefined) return set({ model: 'HDS25S' }); // FreeHDS runs on the HDS25S only
+  if (get().idn?.freehds !== undefined) return set({ model: 'HDS25S' }); // FreeHDS: the HDS25S's board, also as HDS242/252/272
   if (fwHas(get().idn?.fw, 'v023')) {
     const model = capsModel(await link.q('SYST:CAP?').catch(() => ''));
     if (model) return set({ model });
