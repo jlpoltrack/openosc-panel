@@ -627,9 +627,15 @@ async function fetchFrame(geo: Geo, pts: number, peak: boolean, view = false, ea
   if (!got.length) return got;
   geo.origin0 = origin0(got[0]);
   if (placed(got)) return got;
+  if (outgrown(geo, s)) throw new Error('the record changed its length'); // read again (livePass), as for the interval
   geo.moved = trigKey();
   return view ? [] : reread(geo, got, windowOf(got[0]), pts, peak);
 }
+
+// FreeHDS's record doubles from Run to Single, up to 5 µs/div at the same interval: a trigger that moved so that the
+// screen runs past the known end is in a longer record. OpenOSC's qualified trigger can sit there in its own.
+const outgrown = (geo: Geo, s: Scope) =>
+  get().model === 'HDS25S' && 10 * board().timebases[s.tb] * (1 - s.trig.pos / 100) - geo.origin0 > geo.samples * geo.interval;
 
 const trigKey = () => JSON.stringify(get().scope.trig);
 

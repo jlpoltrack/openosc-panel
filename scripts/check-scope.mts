@@ -53,14 +53,14 @@ function fakeScope(samples = 65536) { // samples < ACQ:MDEP?: a Roll record stil
   const w = { star: 1, stop: 0, poin: 0, peak: false, seq: 0, src: 'CHAN1' };
   // Full-window reads (WAV:DATA? with WAV:POIN 0): each is logged; the knobs spoil its reply.
   const reads: { at: number; src: string; star: number; stop: number }[] = [];
-  const knob = { seqSkew: 0, drift: false, short: 0, rail: 128, roll: false, cutField: 0, extraField: false, nanOnce: false, viewBusy: 0, xinc: 1e-8, pulse: false, shift: false, mixed: false, meas2: '', clip1: false, chSeq: false }; // chSeq: CH2's per-channel reads come from another record; clip1: CH1's readouts report a clip; meas2: CH2's readout frequency, when it differs; roll: one growing record, its seq fixed; pulse: 1 V high over the 2nd quarter; drift: each full read is of a newer record
-  const trig = 32768; // 100 MSa/s → 1e-8 s; 20 µs/div → 20 000-sample window
+  const knob = { seqSkew: 0, drift: false, short: 0, rail: 128, roll: false, cutField: 0, extraField: false, nanOnce: false, viewBusy: 0, xinc: 1e-8, pulse: false, shift: false, mixed: false, meas2: '', clip1: false, chSeq: false, trig: 32768 }; // chSeq: CH2's per-channel reads come from another record; clip1: CH1's readouts report a clip; meas2: CH2's readout frequency, when it differs; roll: one growing record, its seq fixed; pulse: 1 V high over the 2nd quarter; drift: each full read is of a newer record
+  // trig: the trigger's sample in WAV:FRAM?; 100 MSa/s → 1e-8 s; 20 µs/div → 20 000-sample window
   const cfg: Record<string, string> = {
     '*IDN?': IDN, 'TIM:SCAL?': '2e-5', 'ACQ:SRAT?': '1e8', 'ACQ:MDEP?': String(Math.max(samples, 65536)), 'TRIG:POS?': '50',
     'CHAN1:DISP?': '1', 'CHAN2:DISP?': '1', 'CHAN1:PROB?': '1', 'CHAN2:PROB?': '1', 'CHAN1:SCAL?': '1', 'CHAN2:SCAL?': '1',
     'CHAN1:OFFS?': '0', 'CHAN2:OFFS?': '0', 'TRIG:STAT?': 'TD', 'TRIG:SWE?': 'AUTO', 'TRIG:EDGE:SOUR?': 'CHAN1',
     'CHAN1:FCNT?': '1000.5', 'CHAN2:FCNT?': 'NAN', 'ACQ:INT:STAT?': '0,12', 'ACQ:PROG?': '0,7,0,0',
-    'WAV:PRE?': `0,0,${samples},1,1e-8,${samples < 65536 ? 0 : -1e-8 * trig},0,0.01,0,128`,
+    'WAV:PRE?': `0,0,${samples},1,1e-8,${samples < 65536 ? 0 : -1e-8 * knob.trig},0,0.01,0,128`,
     'WAV:MEAS? SCR': '1000,2,0.7,0.001,0,-1,1,0.7,50,20,NAN,1000.5,2,1,-1,0,EDGE',
   };
   const block = (payload: Uint8Array) => {
@@ -83,7 +83,7 @@ function fakeScope(samples = 65536) { // samples < ACQ:MDEP?: a Roll record stil
     if (cfg['TRIG:STAT?'] !== 'STOP' && !knob.roll) w.seq++; // a held record keeps its sequence
     // shift: a qualified trigger, elsewhere in every other record. mixed: Auto, every other record untriggered (origin
     // 0), the rest triggered at the firmware's pretrigger point ((65536 − 1)·500/1000, floored).
-    const at = knob.mixed ? (w.seq % 2) * 32767 : trig + (knob.shift ? (w.seq % 2) * 3000 : 0);
+    const at = knob.mixed ? (w.seq % 2) * 32767 : knob.trig + (knob.shift ? (w.seq % 2) * 3000 : 0);
     const p = points(buckets), pre = `0,${p.peak ? 1 : 0},${p.n},1,${knob.xinc * p.stride},${knob.xinc * (w.star - 1 - at)},0,0.01,0,128`;
     const shown = [1, 2].filter((n) => cfg[`CHAN${n}:DISP?`] === '1');
     const head = enc.encode(`${w.seq},${shown.length}\n${shown.map((n) => `CHAN${n},${pre}\n`).join('')}`);
@@ -888,6 +888,29 @@ await withScope({ fft: false }, async (s) => {
   s.cfg['WAV:PRE?'] = `0,0,65536,1,4e-8,${-4e-8 * 32768},0,0.01,0,128`;
   await until(() => scopeData.frames[0]?.win?.interval === 4e-8 && Math.abs(covers() - 2e-4) < 1e-6, 'a new sample interval: the geometry read again, the screen covered');
 });
+
+// FreeHDS: from Run to Single the record doubles at the same sample interval, its trigger in the new middle. Every
+// frame drawn has the trigger at the screen centre (xorig −100 µs): none is cut at the old record's end.
+{
+  const { model } = useDev.getState();
+  useDev.setState({ model: 'HDS25S' });
+  await withScope({ fft: false }, async (s) => {
+    await until(() => s.dev.written.includes('WAV:FRAM?'), 'running: one-acquisition frames');
+    await sleep(50);
+    s.knob.trig = 65536;
+    s.cfg['ACQ:MDEP?'] = '131072';
+    s.cfg['WAV:PRE?'] = `0,0,131072,1,1e-8,${-1e-8 * 65536},0,0.01,0,128`;
+    const drawn: number[] = [], v0 = scopeData.version;
+    for (let seen = scopeData.frames; scopeData.version < v0 + 12;) {
+      await sleep(1);
+      if (scopeData.frames !== seen) drawn.push(...(seen = scopeData.frames).map((f) => f.xorig));
+    }
+    assert.ok(drawn.length && drawn.every((x) => Math.abs(x + 1e-4) < 1e-9), `a doubled record: no half trace (${[...new Set(drawn)]})`);
+    assert.equal(scopeData.record?.samples, 131072, 'and its new length taken');
+    check(2);
+  });
+  useDev.setState({ model });
+}
 
 await withScope({ fft: false }, async (s) => {
   s.knob.roll = true;
