@@ -2,7 +2,7 @@
 // scope measurements and generator command order. Run: `npm run check`.
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
-import { arbBlocker, genHalvesScope, SQUARE_ONLY, bodeEta, bodePlan, bodeTimebase, capsField, capsModel, familyOf, genShapes, isRolling, modeProfile, xyTbMax, nextSignal, rssiOf, signalText, signalWarning, SIGNAL_NONE, bodeRangeError, bodeSlow, bodeSweepPlan, decidesHigh, dmmFormatter, dmmLimits, dmmScale, hazard, fwAtLeast, fwHas, genMaxHz, interleaveBlockers, probesFor, scaleFor, shownWorkspace, TIMEBASES, VDIV_MV, WORKSPACES, DEC_DEFAULTS, DEC_FIELDS, DEC_PROTOCOLS, decArg, decFields, decOptions, decProtocols, decReadFields, decRefusal, decValue, MODELS, ONE_INPUT, oneInput, SHAPES, angleWidth, servoDuty, servoWidth, widthAngle, type TrigType } from '../src/device.ts';
+import { arbBlocker, genHalvesScope, SQUARE_ONLY, bodeEta, bodePlan, bodeTimebase, capsField, capsModel, familyOf, genShapes, isRolling, modeProfile, offStep, stepPos, stepTo, xyTbMax, nextSignal, rssiOf, signalText, signalWarning, SIGNAL_NONE, bodeRangeError, bodeSlow, bodeSweepPlan, decidesHigh, dmmFormatter, dmmLimits, dmmScale, hazard, fwAtLeast, fwHas, genMaxHz, interleaveBlockers, probesFor, scaleFor, shownWorkspace, TIMEBASES, VDIV_MV, WORKSPACES, DEC_DEFAULTS, DEC_FIELDS, DEC_PROTOCOLS, decArg, decFields, decOptions, decProtocols, decReadFields, decRefusal, decValue, MODELS, ONE_INPUT, oneInput, SHAPES, angleWidth, servoDuty, servoWidth, widthAngle, type TrigType } from '../src/device.ts';
 import { decDiff, decMatch, parseDecCsv, parseDecRes, ws2812Led, sbusChannels } from '../src/io/decoder.ts';
 import { dmmRangeText, dmmValueText, fmtCharge, fmtStable, fmtTime, type DmmFormat, parseHz, parseSI, startsFreqEntry } from '../src/format.ts';
 import { addMeas, addStat, harmonics, pointTime, triggered, approxFreq, bodeResults, emptyStats, FFT_WINDOWS, fftNotes, fftSpanHz, bodeTone, findPeak, histogram, spanAtLeast, unwrapPhase, measure, mathFrame, mathScaleNear, MATH_SCALES, phaseDelay, peakIn, peakNear, spectrum, spectrumOf, stdDev, windowExtent, heldIdx, interpAt, trigShift, INTERPS, refsFromCsv, xyAxis, xyPair, type FftWindow, type Frame, type MeasStat, type Thd } from '../src/dsp.ts';
@@ -740,6 +740,15 @@ checks += 4;
   assert.deepEqual([bodeTimebase(1e6, 'HDS25S'), bodeTimebase(1e6, 'ZT703S'), bodeTimebase(0.01, 'HDS25S')], [500e-9, 500e-9, 10]);
   assert.deepEqual([genShapes('HDS25S').map((g) => g.id).includes('PULS'), H.restore, H.amplitude], [true, false, { min: 0.01, max: 5, dp: 2 }], 'HDS25S: 5 Vpp at any shape and frequency (FreeHDS gen.h)');
   checks += 13;
+}
+// Steps from a vernier's value: the next step each way, and none past the ends.
+{
+  const L = [10, 20, 50], up = (i: number, f?: number) => { const p = stepPos(L, i, f); return stepTo(p, p + 1, 3); };
+  const down = (i: number, f?: number) => { const p = stepPos(L, i, f); return stepTo(p, p - 1, 3); };
+  assert.deepEqual([up(0), down(1), up(2), down(0)], [1, 0, 2, 0], 'on a step: as before');
+  assert.deepEqual([up(1, 17), down(1, 17), up(1, 23), down(1, 23)], [1, 0, 2, 1], 'between two');
+  assert.deepEqual([offStep(1e-5, 1e-5), offStep(1.00001e-5, 1e-5), offStep(1.01e-5, 1e-5), offStep(0, 5e-9), offStep(NaN, 1)], [undefined, undefined, 1.01e-5, undefined, undefined]);
+  checks += 3;
 }
 // Wireless signal: the meter's own grading (signal_levels.hpp) and the panel's warning (≤ -81 dBm or a stall).
 assert.deepEqual(['-60', '-61', '-75', '-76'].map((d) => signalText(+d)), ['-60 dBm (Good)', '-61 dBm (Fair)', '-75 dBm (Fair)', '-76 dBm (Weak)']);

@@ -1,7 +1,7 @@
 import { clsx } from 'clsx';
 import { AudioWaveform, ChevronDown, Crosshair, Eraser, FileUp, Info, Download, FileSpreadsheet, History, ImageDown, Keyboard, ListChecks, RotateCcw, Snowflake, Sparkles, Waves, Zap, ZoomIn, type LucideIcon } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AUTO_INTERLEAVE, genHalvesScope, HALVED_NOTE, interleaveBlockers, isRolling, MODELS, ONE_INPUT, oneInput, probesFor, vdiv, type Model } from '../device';
+import { AUTO_INTERLEAVE, genHalvesScope, HALVED_NOTE, interleaveBlockers, isRolling, MODELS, ONE_INPUT, oneInput, probesFor, stepPos, stepTo, tdiv, vdiv, type Model } from '../device';
 import { approxFreq, timeWindow, type Interp, type Refs } from '../dsp';
 import { fmtStable, fmtTime, fmtVolt } from '../format';
 import * as io from '../io';
@@ -138,7 +138,7 @@ function zoomText(st: State): string | null {
   const k = io.screenWindow(r.samples, r.interval, r.origin0, st.scope).len / z.len;
   return `${fmtTime((z.len * r.interval) / 10)}/div · zoom ×${k >= 10 ? Math.round(k) : +k.toPrecision(2)}`;
 }
-const tdivText = (st: State) => zoomText(st) ?? `${fmtTime(MODELS[st.model].timebases[st.scope.tb])}/div`;
+const tdivText = (st: State) => zoomText(st) ?? `${fmtTime(tdiv(st.scope, st.model))}/div`;
 
 function PlotHeader({ s, srate, halved }: { s: State['scope']; srate: number; halved: boolean }) {
   const tdiv = useDev(tdivText), zoomed = useDev((st) => io.heldZoom(st) !== null), model = useDev((st) => st.model);
@@ -317,9 +317,10 @@ function InterleaveState({ requested, state }: { requested: State['scope']['inte
 
 function ChannelBody({ i, c, onChange }: { i: 0 | 1; c: Channel; onChange: (p: Partial<Channel>) => void }) {
   const color = CH_COLOR[i], probes = useDev((s) => probesFor(s.idn?.fw, s.model)), steps = useDev((s) => MODELS[s.model].vdivMv);
+  const at = stepPos(steps, steps.indexOf(c.vdivMv), c.vdivFine);
   return (
     <div className={clsx('space-y-3', !c.on && 'pointer-events-none opacity-40')}>
-      <Stepper label="Volts/div" value={steps.indexOf(c.vdivMv)} count={steps.length} display={fmtVolt(vdiv(c))} color={color} onChange={(k) => onChange({ vdivMv: steps[k] })} />
+      <Stepper label="Volts/div" value={at} count={steps.length} display={fmtVolt(vdiv(c))} color={color} onChange={(k) => onChange({ vdivMv: steps[stepTo(at, k, steps.length)], vdivFine: undefined })} />
       {/* Screen position; the meter takes ±4 div of analog offset around its own view shift (shiftDiv). */}
       <Slider label={c.shiftDiv ? `Position (meter view ${c.shiftDiv > 0 ? '+' : ''}${c.shiftDiv.toFixed(2)})` : 'Position'} value={c.offsetDiv}
         {...offsetRange(c)} step={OFFSET_STEP} reset={c.shiftDiv} show={`${c.offsetDiv.toFixed(2)} div`} color={color} onChange={(offsetDiv) => onChange({ offsetDiv })} />

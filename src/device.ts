@@ -80,8 +80,8 @@ export const TIMEBASES = [
 
 // Roll runs with Auto sweep from 200 ms/div (wiki: Oscilloscope → Roll mode; the board's rollFrom), Edge trigger
 // only (firmware request.hpp rolling(): a qualified type takes finite records).
-export const isRolling = (s: { roll: boolean; sweep: string; tb: number; trig: { type: string } }, model: Model) =>
-  s.roll && s.sweep === 'AUTO' && MODELS[model].timebases[s.tb] >= MODELS[model].rollFrom && s.trig.type === 'EDGE';
+export const isRolling = (s: TimePerDiv & { roll: boolean; sweep: string; trig: { type: string } }, model: Model) =>
+  s.roll && s.sweep === 'AUTO' && tdiv(s, model) >= MODELS[model].rollFrom && s.trig.type === 'EDGE';
 // The meter's X-Y caps the timebase at 100 ms/div (firmware trace_move.hpp MaximumTimebaseNs: Roll starts above).
 export const xyTbMax = (model: Model) => MODELS[model].timebases.indexOf(100e-3);
 
@@ -406,8 +406,17 @@ export const funcInfo = (id: DmmFunc) => DMM_FUNCS.find((x) => x.id === id)!;
 export const HOLD_MODES = ['MAN', 'DEL', 'STAB', 'AUTO'] as const;
 export type HoldMode = (typeof HOLD_MODES)[number];
 
+// A meter's vernier (FreeHDS: TIM:VERN) sets values between the steps. `tb` and `vdivMv` are then the nearest step,
+// `tbFine` (s) and `vdivFine` (mV at the input) the value itself; undefined on a step.
+export type TimePerDiv = { tb: number; tbFine?: number };
+export const tdiv = (s: TimePerDiv, model: Model) => s.tbFine ?? MODELS[model].timebases[s.tb];
 // A channel's volts per division at the probe tip.
-export const vdiv = (c: { vdivMv: number; probe: number }) => (c.vdivMv * c.probe) / 1000;
+export const vdiv = (c: { vdivMv: number; vdivFine?: number; probe: number }) => ((c.vdivFine ?? c.vdivMv) * c.probe) / 1000;
+// `v` unless it is `step` give or take the reply's rounding: a vernier's three digits are 0.1 % apart at least.
+export const offStep = (v: number, step: number) => (v > 0 && Math.abs(v / step - 1) > 5e-4 ? v : undefined);
+// The place in a step list, i ± ½ between two steps, and the step a move to `to` lands on: from between, the next one.
+export const stepPos = (list: number[], i: number, fine?: number) => (fine === undefined ? i : fine > list[i] ? i + 0.5 : i - 0.5);
+export const stepTo = (from: number, to: number, count: number) => Math.min(count - 1, Math.max(0, to > from ? Math.floor(to) : Math.ceil(to)));
 
 // Hazardous live voltage (common touch limits: 60 V DC, 30 V AC rms). OL on the top V range is above
 // 1000 V. The firmware warns about neither (upstream #42).

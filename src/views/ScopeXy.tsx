@@ -24,7 +24,7 @@ export function XyControls() {
   const model = useDev((st) => st.model), why = blocker(s, useDev((st) => st.idn?.fw), model);
   const choose = (on: boolean) => {
     const { set, patch } = useDev.getState();
-    if (on) patch('scope', { sweep: 'AUTO', tb: Math.min(s.tb, xyTbMax(model)) });
+    if (on) patch('scope', { sweep: 'AUTO', tb: Math.min(s.tb, xyTbMax(model)), tbFine: s.tb < xyTbMax(model) ? s.tbFine : undefined });
     set({ xy: on });
   };
   return (

@@ -31,7 +31,7 @@ type LinkState = 'disconnected' | 'connecting' | 'connected' | 'switching' | 're
 
 // offsetDiv: where the meter draws the channel. shiftDiv: the part of it that is the meter's own Display → Position,
 // which CHAN:OFFS neither reports nor sets (CHAN:OFFS = offsetDiv − shiftDiv).
-export type Channel = { on: boolean; coup: 'DC' | 'AC'; probe: number; vdivMv: number; offsetDiv: number; shiftDiv: number };
+export type Channel = { on: boolean; coup: 'DC' | 'AC'; probe: number; vdivMv: number; vdivFine?: number; offsetDiv: number; shiftDiv: number };
 type Sweep = 'AUTO' | 'NORM' | 'SING';
 // slope: also the qualified types' polarity (one firmware field). level: Edge and Pulse; lvLow/lvHigh:
 // the Runt and Rise/fall band (volts); tLow/tUpp: time limits (seconds).
@@ -153,6 +153,7 @@ export type State = {
     sweep: Sweep;
     ch: [Channel, Channel];
     tb: number; // index into the board's timebases (device.ts MODELS)
+    tbFine?: number; // s/div between two of them (device.ts tdiv)
     hoff: number; // seconds, time at screen centre
     trig: ScopeTrig;
     mdepth: number;

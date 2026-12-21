@@ -108,7 +108,7 @@ function useSpectrum() {
   useSyncExternalStore(everyFrame, snapshot);
   // The settings the model reads, as one value that changes only when one of them does.
   useDev((s) => [s.theme, s.fftSrc, s.fftWin, s.fftScale, s.fftSpan, s.fftMarkers, s.fftHarm,
-    ...s.scope.ch.map((c) => `${c.on} ${c.vdivMv} ${c.probe}`)].join());
+    ...s.scope.ch.map((c) => `${c.on} ${vdiv(c)}`)].join());
   return model();
 }
 

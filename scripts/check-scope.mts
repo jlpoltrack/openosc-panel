@@ -6,7 +6,7 @@ import { ctl, link, remote, runLoop, stopLoop } from '../src/io/core.ts';
 import '../src/io/index.ts'; // the store → SCPI subscription, as in the app
 import { clearRef, exportScope, freezeRef, heldZoom, nextZoom, scopeData, scopeDiff, scopeLoop, scopeRun, scopeSingle, screenWindow, swapGrouped, zoomScope } from '../src/io/scope.ts';
 import { setWorkspace, useDev } from '../src/store.ts';
-import { PERSIST_INFINITE, TIMEBASES, xyTbMax } from '../src/device.ts';
+import { MODELS, PERSIST_INFINITE, TIMEBASES, vdiv, xyTbMax } from '../src/device.ts';
 import { ACQ_SETT_FIELDS, ACQ_STAT_FIELDS, type Answer, check, distinct, enc, fakeDecoder, fakePort, grouped, IDN, passed, tableDevice, until } from './fake-device.mts';
 
 // --- record zoom: the window of a stopped record in the screenWindow shape; 1-2-5 steps around the pointer, an
@@ -312,6 +312,31 @@ for (const [what, knobs] of [['grouped', {}], ['single queries', { cutField: 1 }
   assert.equal(r.settings!.src, 'CHAN1');
   assert.deepEqual([r.status.stat, r.settings!.tb, r.settings!.mdep], ['TD', '2e-5', '65536'], 'shared fields untouched');
   check(5);
+}
+
+// --- a vernier's time/div and V/div (FreeHDS), between the panel's steps: kept as they are, so the window is cut by the
+// real time/div (the meter's screen ends 12 divisions of it), and an offset moved here goes out in the real V/div
+{
+  const was = useDev.getState(), { dev, cfg, views } = fakeScope();
+  Object.assign(cfg, { 'TIM:SCAL?': '1.300000e-05', 'CHAN1:SCAL?': '3.4', 'CHAN1:PROB?': '10', 'CHAN1:OFFS?': '6.8' });
+  useDev.setState({ model: 'HDS25S', idn: { model: 'HDS25S', serial: 'T', fw: '0.23.7' }, fft: false, xy: false, workspace: { scope: 'trace' } });
+  await link.open(dev.port);
+  runLoop('scope', scopeLoop);
+  await until(() => views.length > 2, 'fine: the live view runs');
+  const s = useDev.getState().scope, last = views.at(-1)!;
+  assert.deepEqual([MODELS.HDS25S.timebases[s.tb], s.tbFine], [10e-6, 13e-6], 'the nearest step, and the value');
+  assert.equal(last.stop - last.star + 1, 13_000, '10 divisions of 13 µs at 10 ns');
+  assert.deepEqual([s.ch[0].vdivMv, s.ch[0].offsetDiv, s.ch[1].vdivFine], [500, 2, undefined]);
+  assert.ok(Math.abs(vdiv(s.ch[0]) - 3.4) < 1e-9, '3.4 V/div at the tip');
+  assert.deepEqual(scopeDiff(s, { ...s, ch: [{ ...s.ch[0], offsetDiv: 1 }, s.ch[1]] }), ['CHAN1:OFFS 3.4'], 'one division is 3.4 V');
+  assert.deepEqual(scopeDiff(s, { ...s, tbFine: undefined }), ['TIM:SCAL 0.00001'], 'to the step beside it');
+  assert.ok(!dev.written.some((c) => /^(TIM:SCAL|CHAN\d:SCAL|CHAN\d:OFFS) /.test(c)), 'nothing written back');
+  cfg['TIM:SCAL?'] = '1.000000e-05';
+  await until(() => useDev.getState().scope.tbFine === undefined, 'back on a step', 1500);
+  await stopLoop();
+  await link.close();
+  useDev.setState(was);
+  check(7);
 }
 
 // --- settings follow the device keys: every 500 ms while they work; under SYST:REM (keys locked) only

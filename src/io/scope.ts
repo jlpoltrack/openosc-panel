@@ -1,5 +1,5 @@
 // Oscilloscope: settings read/write, windowed frame fetch, the live loop, run control, CSV.
-import { fwHas, isBand, isRolling, LINK_LABEL, oneInput, PERSIST_INFINITE, TRIG_READ_TYPES, vdiv, type TrigWhen } from '../device';
+import { fwHas, isBand, isRolling, LINK_LABEL, offStep, oneInput, PERSIST_INFINITE, tdiv, TRIG_READ_TYPES, vdiv, type TimePerDiv, type TrigWhen } from '../device';
 import { addMeas, mathFrame, type MathOp, measure, phaseDelay, pretrigIdx, refsFromCsv, trigShift, xyPair, type Frame, type Meas, type MeasStat, type RecordWindow, type Refs } from '../dsp';
 import { sleep, swapChan, type Reply, type Run } from '../link';
 import { addRecord, clearPersistence, newPersistence } from '../persist';
@@ -138,12 +138,13 @@ export function scopeDiff(a: Scope, b: Scope): string[] {
     if (A.on !== B.on) c.push(`${n}:DISP ${onOff(B.on)}`);
     if (A.coup !== B.coup) c.push(`${n}:COUP ${B.coup}`);
     if (A.probe !== B.probe) c.push(`${n}:PROB ${B.probe}`);
-    const scal = A.vdivMv !== B.vdivMv || A.probe !== B.probe;
-    if (scal) c.push(`${n}:SCAL ${vd}`);
+    const scal = vdiv(A) !== vd || A.probe !== B.probe;
+    if (scal) c.push(`${n}:SCAL ${+vd.toPrecision(6)}`);
     // ponytail: Rigol sign convention assumed (shown = v + offset); flip here if traces move the wrong way.
     if (scal || A.offsetDiv !== B.offsetDiv) c.push(`${n}:OFFS ${+((B.offsetDiv - B.shiftDiv) * vd).toPrecision(4)}`); // the meter's view shift stays (#64)
   });
-  if (a.tb !== b.tb) c.push(`TIM:SCAL ${board().timebases[b.tb]}`);
+  const tb = tdiv(b, get().model);
+  if (tdiv(a, get().model) !== tb) c.push(`TIM:SCAL ${tb}`);
   if (a.hoff !== b.hoff) c.push(`TIM:OFFS ${+b.hoff.toPrecision(4)}`);
   c.push(...trigDiff(a.trig, b.trig, qualTrig()));
   if (a.sweep !== b.sweep && b.sweep !== 'SING') c.push(`TRIG:SWE ${b.sweep}`);
@@ -353,19 +354,26 @@ function qualOf(r: QualReply, t: Scope['trig']): Partial<Scope['trig']> {
   };
 }
 
+// TIM:SCAL? as the store keeps it: the nearest step, and the value itself where it is none.
+function timePerDiv(tb: number): TimePerDiv {
+  const step = nearest(board().timebases, tb);
+  return { tb: board().timebases.indexOf(step), tbFine: offStep(tb, step) };
+}
+
 // q: the qualified trigger replies, null on firmware without them (the fields then keep their value).
 function settingsOf(r: Settings, q: QualReply | null, view: string[]): Partial<Scope> {
   const cur = get().scope;
   const ch = (i: 0 | 1) => {
     const n = i + 1, probe = num(r[`p${n}` as 'p1']), vd = num(r[`s${n}` as 's1']), offs = num(r[`o${n}` as 'o1']);
     const c = cur.ch[i];
+    const mv = (vd / probe) * 1000, vdivMv = nearest(board().vdivMv, mv);
     // Permille down the 8-div screen. NAN (row unavailable) keeps the last one; older firmware: always 0.
     const pm = parseFloat(view[i] ?? ''), shiftDiv = Number.isFinite(pm) ? +(((500 - pm) * 8) / 1000).toFixed(2) : c.shiftDiv;
     return {
       on: on(r[`d${n}` as 'd1']),
       coup: r[`c${n}` as 'c1'] === 'AC' ? 'AC' as const : 'DC' as const,
       probe: Number.isFinite(probe) ? probe : c.probe,
-      vdivMv: Number.isFinite(vd) && Number.isFinite(probe) ? nearest(board().vdivMv, (vd / probe) * 1000) : c.vdivMv,
+      ...(Number.isFinite(mv) ? { vdivMv, vdivFine: offStep(mv, vdivMv) } : { vdivMv: c.vdivMv, vdivFine: c.vdivFine }),
       offsetDiv: Number.isFinite(offs) && vd > 0 ? +(offs / vd + shiftDiv).toFixed(2) : c.offsetDiv,
       shiftDiv,
     };
@@ -373,7 +381,7 @@ function settingsOf(r: Settings, q: QualReply | null, view: string[]): Partial<S
   const tb = num(r.tb);
   return {
     ch: [ch(0), ch(1)],
-    ...(Number.isFinite(tb) ? { tb: board().timebases.indexOf(nearest(board().timebases, tb)) } : {}),
+    ...(Number.isFinite(tb) ? timePerDiv(tb) : {}),
     ...(Number.isFinite(num(r.hoff)) ? { hoff: num(r.hoff) } : {}),
     trig: {
       ...cur.trig,
@@ -474,9 +482,9 @@ export function parseFrame(bin: Uint8Array, swapped = false): Frame[] {
 // screen, as the device does. Under LIVE_PTS either way: the stride stays 1. A screen longer than the
 // record (a stopped record viewed at a slower timebase) reads all of it, placed by its trigger.
 // `zoom` (a stopped record's, heldZoom): that window instead, cut the same way.
-export function screenWindow(samples: number, interval: number, origin0: number, s: Pick<Scope, 'tb'> & { trig: Pick<Scope['trig'], 'pos'> }, zoom: View | null = null) {
+export function screenWindow(samples: number, interval: number, origin0: number, s: TimePerDiv & { trig: Pick<Scope['trig'], 'pos'> }, zoom: View | null = null) {
   if (zoom) return cut(samples, zoom.start, zoom.len);
-  const pos = s.trig.pos / 100, len = (10 * board().timebases[s.tb]) / interval, S = Math.round(len);
+  const pos = s.trig.pos / 100, len = (10 * tdiv(s, get().model)) / interval, S = Math.round(len);
   const idx = Math.round(-origin0 / interval), trig = idx > 0 ? idx : pretrigIdx(samples, s.trig.pos);
   return cut(samples, trig - pos * (S < samples && len + 3 > LIVE_PTS ? S : len), len); // whole samples: placed by S
 }
@@ -511,7 +519,7 @@ function step125(v: number, dir: 1 | -1) {
 // `cur` null: the normal screen window. A step snaps the time/div to 1-2-5 around the screen fraction `at`; pan
 // moves by screens; Fit is the whole record, unsnapped. Clamped to [MIN_ZOOM, the record or the normal screen,
 // whichever is longer] and to the record's ends. null: back on the normal screen (a record shorter than it).
-export function nextZoom(rec: Rec, s: Pick<Scope, 'tb'> & { trig: Pick<Scope['trig'], 'pos'> }, cur: View | null, act: ZoomAct): View | null {
+export function nextZoom(rec: Rec, s: TimePerDiv & { trig: Pick<Scope['trig'], 'pos'> }, cur: View | null, act: ZoomAct): View | null {
   const normal = screenWindow(rec.samples, rec.interval, rec.origin0, s), N = rec.samples;
   const from = cur ?? { start: normal.start, len: normal.len }, max = Math.max(N, normal.len);
   let { start, len } = from;
@@ -583,12 +591,12 @@ type Geo = { samples: number; interval: number; origin0: number; key: string; mo
 let lastRecord: Omit<Geo, 'key'> | null = null;
 function geoKey() {
   const { scope: s, scopeStatus: t } = get();
-  return JSON.stringify([s.tb, s.mdepth, s.ch[0].on, s.ch[1].on, s.roll, s.interleave, s.trig.pos, t.srate]);
+  return JSON.stringify([tdiv(s, get().model), s.mdepth, s.ch[0].on, s.ch[1].on, s.roll, s.interleave, s.trig.pos, t.srate]);
 }
 
 // How long a fresh record can take: its own duration, or the screen at the timebase now set (a
 // change not yet applied leaves the old record's geometry, e.g. 10 ms/div → 1 s/div).
-const recordMs = (geo: Geo) => 1000 * Math.max(geo.samples * geo.interval, 10 * board().timebases[get().scope.tb]);
+const recordMs = (geo: Geo) => 1000 * Math.max(geo.samples * geo.interval, 10 * tdiv(get().scope, get().model));
 
 // Both channels of one acquisition in one block (firmware ≥ 0.21.9). `view` (0.22.7): WAV:VIEW? sends `pts`
 // min/max pairs in the same format but releases the record once staged, so the meter keeps capturing while
@@ -1016,7 +1024,7 @@ export const scopeForce = async () => { await ctl(['TFORce']); readSoon(); };
 // reports success either way, so pause reads and compare settings ourselves.
 export function scopeAuto(): Promise<string> {
   return withReadsPaused(async () => {
-    const key = () => { const s = get().scope; return JSON.stringify([s.tb, s.ch[0].vdivMv, s.ch[1].vdivMv, s.trig.level]); };
+    const key = () => { const s = get().scope; return JSON.stringify([tdiv(s, get().model), vdiv(s.ch[0]), vdiv(s.ch[1]), s.trig.level]); };
     const before = key();
     const err = await ctl(['AUToscale', '*OPC?'], 60000);
     await readScope(true, true, true).catch(() => {});
