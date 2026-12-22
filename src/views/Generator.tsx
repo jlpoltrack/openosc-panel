@@ -1,8 +1,11 @@
 import { clsx } from 'clsx';
 import { Info, Power } from 'lucide-react';
 import { useEffect, useRef, useState, type RefObject } from 'react';
-import { ampLimit, genHalvesScope, genLabel, genMaxHz, genShapes, HALVED_NOTE, MODELS, noShape, SHAPES, angleWidth, SERVO, SERVO_SPANS, servoDuty, servoWidth, widthAngle, type Model, type Shape, type ServoSpan } from '../device';
-import { fmtHz, fmtStable, parseHz, startsFreqEntry } from '../format';
+import { ampLimit, angleWidth, genLabel, HALVED_NOTE, SERVO, SERVO_SPANS, servoDuty, servoWidth, SHAPES, widthAngle, type ServoSpan, type Shape } from '../device';
+import { fixedLevelLabel, fixedLevelNote, genHalved, genShapes, genSpec, levelPanel, shapeOff, useDevice, type Device } from './screens';
+import { clamp, fmtHz, fmtStable, parseHz, startsFreqEntry } from '../format';
+import { msgText } from '../caps';
+import { t } from '../i18n';
 import { useDev, type State } from '../store';
 import { Btn, Panel, Row, Seg, SiField, Slider, Toggle, typingIn, SIDE, SPLIT } from '../ui';
 
@@ -34,7 +37,7 @@ function path(shape: Shape, duty: number, w: number, h: number, periods: number,
 // Policy: clamp to the new shape's limit and tell the user, so the frequency never changes silently.
 function applyShape(freq: number, next: { label: string; max: number }): { freq: number; note: string | null } {
   if (freq <= next.max) return { freq, note: null };
-  return { freq: next.max, note: `${next.label} is limited to ${fmtHz(next.max)}: frequency lowered from ${fmtHz(freq)}.` };
+  return { freq: next.max, note: t('{shape} is limited to {max}: frequency lowered from {from}.', { shape: t(next.label), max: fmtHz(next.max), from: fmtHz(freq) }) };
 }
 
 // Typing a number anywhere on this view starts a frequency entry. Focusing during keydown, without
@@ -54,15 +57,16 @@ function useTypeToFocus(field: RefObject<HTMLInputElement | null>) {
 type Gen = State['gen'];
 type SetGen = (p: Partial<Gen>) => void;
 
+// A square without a duty of its own (the pulse has it) stays at 50 %.
+const dutyOf = (dev: Device, g: Gen, shape: Shape) => (genSpec(dev).dutyShape === shape || shape !== 'SQU' ? g.duty : 50);
+
 export function Generator() {
   const g = useDev((s) => s.gen);
-  const model = useDev((s) => s.model);
+  const dev = useDevice();
   const patch = useDev((s) => s.patch);
   const set: SetGen = (p) => patch('gen', p);
-  const fw = useDev((s) => s.idn?.fw);
-  const spec = { ...MODELS[model], maxHz: genMaxHz(model, fw) };
-  const arb = g.shape === 'ARB', shapes = genShapes(model);
-  const dutyShape = spec.duty.shape ?? 'SQU', duty = (id: Shape) => (id === dutyShape ? g.duty : 50); // a square without it: 50 %
+  const spec = genSpec(dev), level = levelPanel(dev);
+  const arb = g.shape === 'ARB', shapes = genShapes(dev);
   const [note, setNote] = useState<string | null>(null);
 
   const pickShape = (id: Shape) => {
@@ -75,21 +79,21 @@ export function Generator() {
   return (
     <div className={`${SPLIT} @[77rem]/main:grid-cols-[1fr_320px]`}>
       <div className="min-w-0 space-y-4">
-        <Panel title="Waveform" right={arb && <span className="rounded border border-accent/40 px-2 py-0.5 text-xs font-semibold text-accent">AWG</span>}>
+        <Panel title={t("Waveform")} right={arb && <span className="rounded border border-accent/40 px-2 py-0.5 text-xs font-semibold text-accent">AWG</span>}>
           <div className={clsx('grid grid-cols-3 gap-2', shapes.length > 6 ? 'sm:grid-cols-7' : 'sm:grid-cols-6')}>
             {shapes.map((s) => (
               <button
                 key={s.id}
                 onClick={() => pickShape(s.id)}
-                disabled={!spec.maxHz[s.id]}
-                title={spec.maxHz[s.id] ? undefined : noShape(model, s.label)}
+                disabled={!!shapeOff(dev, s.id)}
+                title={shapeOff(dev, s.id)}
                 className={clsx(
                   'flex flex-col items-center gap-1.5 rounded-md border px-2 py-3 transition-colors disabled:cursor-not-allowed disabled:opacity-40',
                   s.id === g.shape ? 'border-accent bg-accent/15 text-fg' : 'border-border bg-canvas text-muted hover:text-fg',
                 )}
               >
                 <svg viewBox="0 0 64 28" className="h-7 w-16">
-                  <path d={path(s.id, duty(s.id), 64, 28, 2, 3)} fill="none" stroke="currentColor" strokeWidth="2" />
+                  <path d={path(s.id, dutyOf(dev, g, s.id), 64, 28, 2, 3)} fill="none" stroke="currentColor" strokeWidth="2" />
                 </svg>
                 <span className="text-xs font-medium">{s.label}</span>
                 <span className="font-mono text-[10px] text-muted">{spec.maxHz[s.id] ? `≤ ${fmtHz(spec.maxHz[s.id], true)}` : '—'}</span>
@@ -99,31 +103,31 @@ export function Generator() {
         </Panel>
 
         <Panel
-          title="Frequency"
-          right={<span className={clsx('rounded border px-2 py-0.5 text-xs font-semibold', g.out ? 'border-success/40 text-success' : 'border-border text-muted')}>{g.out ? 'OUTPUT ON' : 'OUTPUT OFF'}</span>}
+          title={t('Frequency')}
+          right={<span className={clsx('rounded border px-2 py-0.5 text-xs font-semibold', g.out ? 'border-success/40 text-success' : 'border-border text-muted')}>{g.out ? t('OUTPUT ON') : t('OUTPUT OFF')}</span>}
         >
           {g.shape === 'ARB' ? (
             <p className="flex items-center justify-center gap-1.5 py-6 text-sm text-muted">
-              <Info size={15} /> The meter plays its arbitrary waveform: set its rate on the Arbitrary workspace.
+              <Info size={15} /> {t('The meter plays its arbitrary waveform: set its rate on the Arbitrary workspace.')}
             </p>
           ) : (
             <FrequencyControls g={g} label={genLabel(g.shape)} max={spec.maxHz[g.shape]} minHz={spec.minHz} note={note} setNote={setNote} set={set} />
           )}
         </Panel>
 
-        {!arb && <Preview g={g as Gen & { shape: Shape }} model={model} duty={duty(g.shape as Shape)} />}
+        {!arb && <Preview g={g as Gen & { shape: Shape }} dev={dev} />}
       </div>
 
       <aside className={`space-y-4 ${SIDE}`}>
-        <OutputPanel g={g} model={model} over={g.shape !== 'ARB' && g.freq > spec.maxHz[g.shape]} set={set} />
+        <OutputPanel g={g} dev={dev} over={g.shape !== 'ARB' && g.freq > spec.maxHz[g.shape]} set={set} />
 
-        {g.shape === dutyShape && <SquarePanel g={g} model={model} set={set} />}
-        {spec.levels ? <LevelPanel g={g} set={set} /> : spec.amplitude ? <AmplitudePanel g={g} model={model} set={set} /> : <LogicLevelPanel />}
-        {!spec.duty.shape && <ServoPanel g={g} set={set} />}{/* it plays a square with a duty: the HDS25S's has none */}
+        {g.shape === spec.dutyShape && <SquarePanel g={g} dev={dev} set={set} />}
+        {level === 'dac' ? <LevelPanel g={g} set={set} /> : level === 'amp' ? <AmplitudePanel g={g} set={set} /> : <LogicLevelPanel dev={dev} />}
+        {spec.dutyShape === 'SQU' && <ServoPanel g={g} set={set} />}{/* it plays a square with a duty */}
 
-        <Panel title="Power-on">
-          <Toggle label="Restore output at power-on" on={g.startup} disabled={!spec.restore} onChange={(startup) => set({ startup })} />
-          {!spec.restore && <p className="mt-2 text-[11px] text-muted">The {model} output is always off at power-on.</p>}
+        <Panel title={t('Power-on')}>
+          <Toggle label={t('Restore output at power-on')} on={g.startup} disabled={!spec.restore} onChange={(startup) => set({ startup })} />
+          {!spec.restore && <p className="mt-2 text-[11px] text-muted">{t('The output is always off at power-on.')}</p>}
         </Panel>
       </aside>
     </div>
@@ -137,18 +141,18 @@ function FrequencyControls({ g, label, max, minHz, note, setNote, set }: {
   const freqField = useRef<HTMLInputElement>(null);
   useTypeToFocus(freqField);
   const over = g.freq > max;
-  const clampFreq = (f: number) => Math.min(max, Math.max(minHz, f));
+  const clampFreq = (f: number) => clamp(f, minHz, max);
   const commitFreq = (text: string) => {
     const f = parseHz(text);
-    if (f === null) setNote(`"${text.trim()}" is not a frequency: try 1k, 2.5 MHz or 500 mHz.`);
-    else if (f < minHz) setNote(`"${text.trim()}" is below the generator's ${fmtStable(minHz, 'Hz', 1).text} minimum.`);
-    else { setNote(f > max ? `${label} is limited to ${fmtHz(max)}.` : null); set({ freq: clampFreq(f) }); }
+    if (f === null) setNote(t('"{text}" is not a frequency: try 1k, 2.5 MHz or 500 mHz.', { text: text.trim() }));
+    else if (f < minHz) setNote(t('"{text}" is below the generator\'s {min} minimum.', { text: text.trim(), min: fmtStable(minHz, 'Hz', 1).text }));
+    else { setNote(f > max ? t('{shape} is limited to {max}.', { shape: label, max: fmtHz(max) }) : null); set({ freq: clampFreq(f) }); }
   };
   return (
     <div className="flex flex-col items-center gap-4 py-4">
       <SiField
         inputRef={freqField}
-        label="Frequency"
+        label={t('Frequency')}
         value={g.freq}
         fmt={fmtHz}
         onCommit={commitFreq}
@@ -180,7 +184,7 @@ function FrequencyControls({ g, label, max, minHz, note, setNote, set }: {
         </div>
         <div className="mt-1 flex justify-between font-mono text-[10px] text-muted">
           <span>{fmtHz(minHz, true)}</span>
-          <span className={over ? 'text-danger' : undefined}>{over ? 'over the shape limit' : `${label} max ${fmtHz(max, true)}`}</span>
+          <span className={over ? 'text-danger' : undefined}>{over ? t('over the shape limit') : t('{shape} max {max}', { shape: label, max: fmtHz(max, true) })}</span>
         </div>
       </div>
       {note && <p className="flex items-center gap-1.5 text-xs text-amber"><Info size={13} /> {note}</p>}
@@ -188,36 +192,36 @@ function FrequencyControls({ g, label, max, minHz, note, setNote, set }: {
   );
 }
 
-function Preview({ g, model, duty }: { g: Gen & { shape: Shape }; model: Model; duty: number }) {
-  // ZT703S: the DAC codes as set. ZT706S: the nominal amplitude on a 0–5 V scale (HDS25S: Vpp). ZT702S: its fixed logic level.
-  const { levels, amplitude } = MODELS[model];
-  const [lo, hi, label] = levels
-    ? [g.low / 4095, g.high / 4095, `DAC code ${g.low} → ${g.high}`]
-    : amplitude ? [0, g.amp / 5, `Amplitude ${g.amp.toFixed(amplitude.dp)} ${model === 'HDS25S' ? 'Vpp' : 'V (nominal)'}`] : [0, 0.6, 'Logic level, about 3 V'];
+function Preview({ g, dev }: { g: Gen & { shape: Shape }; dev: Device }) {
+  // DAC levels: the codes as set. Amplitude: the nominal amplitude on a 0–5 V scale. Fixed: its fixed logic level.
+  const level = levelPanel(dev), { dp, unit } = genSpec(dev).amp;
+  const [lo, hi, label] = level === 'dac'
+    ? [g.low / 4095, g.high / 4095, t('DAC code {low} → {high}', { low: g.low, high: g.high })]
+    : level === 'amp' ? [0, g.amp / 5, unit === 'Vpp' ? t('Amplitude {amp} Vpp', { amp: g.amp.toFixed(dp) }) : t('Amplitude {amp} V (nominal)', { amp: g.amp.toFixed(dp) })] : [0, 0.6, fixedLevelLabel(dev)!];
   const y = (v: number) => 170 - v * 160;
   return (
-    <Panel title="Preview" right={<span className="font-mono text-[11px] text-muted">{label}</span>}>
+    <Panel title={t('Preview')} right={<span className="font-mono text-[11px] text-muted">{label}</span>}>
       <svg viewBox="0 0 800 180" className="h-44 w-full" preserveAspectRatio="none">
         {[0, 1, 2, 3].map((i) => <line key={i} x1={i * 200} x2={i * 200} y1="0" y2="180" className="stroke-chart-grid" strokeDasharray="3 5" />)}
         <line x1="0" x2="800" y1={y(hi)} y2={y(hi)} className="stroke-muted" strokeOpacity={1 / 3} strokeDasharray="6 6" />
         <line x1="0" x2="800" y1={y(lo)} y2={y(lo)} className="stroke-muted" strokeOpacity={1 / 3} strokeDasharray="6 6" />
         <g transform={`translate(0 ${y(hi)})`}>
-          <path d={path(g.shape, duty, 800, (hi - lo) * 160, 4)} fill="none" className={g.out ? 'stroke-success' : 'stroke-accent'} strokeWidth="2.5" vectorEffect="non-scaling-stroke" />
+          <path d={path(g.shape, dutyOf(dev, g, g.shape), 800, (hi - lo) * 160, 4)} fill="none" className={g.out ? 'stroke-success' : 'stroke-accent'} strokeWidth="2.5" vectorEffect="non-scaling-stroke" />
         </g>
       </svg>
     </Panel>
   );
 }
 
-function SquarePanel({ g, model, set }: { g: Gen; model: Model; set: SetGen }) {
-  const { duty, levels } = MODELS[model];
+function SquarePanel({ g, dev, set }: { g: Gen; dev: Device; set: SetGen }) {
+  const { duty } = genSpec(dev), levels = levelPanel(dev) === 'dac';
   return (
-    <Panel title={genLabel(g.shape)}>
+    <Panel title={t(genLabel(g.shape))}>
       <div className="space-y-3">
-        <Slider label="Duty cycle" value={g.duty} min={duty.min} max={duty.max} step={duty.step} show={`${g.duty.toFixed(1)} %`} onChange={(d) => set({ duty: d })} reset={null} />
+        <Slider label={t('Duty cycle')} value={g.duty} min={duty.min} max={duty.max} step={duty.step} show={`${g.duty.toFixed(1)} %`} onChange={(d) => set({ duty: d })} reset={null} />
         {levels && (
-          <Row label="Drive">
-            <Seg size="xs" value={g.drive} options={[{ id: 'FACT', label: 'Factory' }, { id: 'PWM', label: 'PWM' }]} onChange={(drive) => set({ drive })} />
+          <Row label={t('Drive')}>
+            <Seg size="xs" value={g.drive} options={[{ id: 'FACT', label: t('Factory') }, { id: 'PWM', label: 'PWM' }]} onChange={(drive) => set({ drive })} />
           </Row>
         )}
       </div>
@@ -234,25 +238,24 @@ function ServoPanel({ g, set }: { g: Gen; set: SetGen }) {
   const width = servoWidth(g), deg = width === null ? null : widthAngle(width, span);
   const play = (us: number) => set({ shape: 'SQU', freq: SERVO.hz, duty: servoDuty(us) });
   return (
-    <Panel title="Servo tester">
+    <Panel title={t('Servo tester')}>
       <div className="space-y-3">
-        <Seg size="xs" value={angle ? 'A' : 'W'} options={[{ id: 'W', label: 'Width' }, { id: 'A', label: 'Angle' }]} onChange={(m) => setServo({ angle: m === 'A' })} />
+        <Seg size="xs" value={angle ? 'A' : 'W'} options={[{ id: 'W', label: t('Width') }, { id: 'A', label: t('Angle') }]} onChange={(m) => setServo({ angle: m === 'A' })} />
         {angle ? (
           <>
-            <Row label="Span"><Seg size="xs" value={span} options={SPAN_OPTS} onChange={(sp) => setServo({ span: sp })} /></Row>
-            <Slider label="Angle" value={deg ?? 90} min={0} max={180} step={1} reset={null} show={deg === null ? '—' : `${deg.toFixed(0)}° · ${ms(width!)}`} onChange={(d) => play(angleWidth(d, span))} />
+            <Row label={t('Span')}><Seg size="xs" value={span} options={SPAN_OPTS} onChange={(sp) => setServo({ span: sp })} /></Row>
+            <Slider label={t('Angle')} value={deg ?? 90} min={0} max={180} step={1} reset={null} show={deg === null ? '—' : `${deg.toFixed(0)}° · ${ms(width!)}`} onChange={(d) => play(angleWidth(d, span))} />
             <div className="flex flex-wrap gap-1.5">{[0, 45, 90, 135, 180].map((d) => <Btn key={d} active={width === angleWidth(d, span)} onClick={() => play(angleWidth(d, span))}>{d}°</Btn>)}</div>
           </>
         ) : (
           <>
-            <Slider label="Pulse width" value={width ?? 1500} min={SERVO.min} max={SERVO.max} step={SERVO.step} reset={null} show={width === null ? '—' : ms(width)} onChange={play} />
+            <Slider label={t('Pulse width')} value={width ?? 1500} min={SERVO.min} max={SERVO.max} step={SERVO.step} reset={null} show={width === null ? '—' : ms(width)} onChange={play} />
             <div className="flex flex-wrap gap-1.5">{[1000, 1500, 2000].map((us) => <Btn key={us} active={width === us} onClick={() => play(us)}>{(us / 1000).toFixed(1)} ms</Btn>)}</div>
           </>
         )}
         <p className="flex gap-1.5 text-[11px] text-muted">
           <Info size={13} className="shrink-0" />
-          Sets a 50 Hz square; the output stays as it is. Power the servo from its own 5 V supply, join the grounds, generator on the
-          signal wire. Check the pulse and a 3–5 V level on the scope.
+          {t('Sets a 50 Hz square; the output stays as it is. Power the servo from its own 5 V supply, join the grounds, generator on the signal wire. Check the pulse and a 3–5 V level on the scope.')}
         </p>
       </div>
     </Panel>
@@ -263,27 +266,27 @@ function ServoPanel({ g, set }: { g: Gen; set: SetGen }) {
 // so each slider stops at the other.
 function LevelPanel({ g, set }: { g: Gen; set: SetGen }) {
   return (
-    <Panel title="Level">
+    <Panel title={t('Level')}>
       <div className="space-y-3">
-        <Seg size="xs" className="w-full" value={g.prof} options={[{ id: 'DED', label: 'Dedicated' }, { id: 'LOW', label: 'Low' }, { id: 'HIGH', label: 'High' }, { id: 'CUST', label: 'Custom' }]} onChange={(prof) => set({ prof })} />
+        <Seg size="xs" className="w-full" value={g.prof} options={[{ id: 'DED', label: t('Dedicated') }, { id: 'LOW', label: t('Low') }, { id: 'HIGH', label: t('High') }, { id: 'CUST', label: t('Custom') }]} onChange={(prof) => set({ prof })} />
         {(['low', 'high'] as const).map((k) => (
           <Slider
-            key={k} label={k === 'low' ? 'Low code' : 'High code'} value={g[k]} min={0} max={4095} step={1} show={g[k]} reset={null}
+            key={k} label={k === 'low' ? t('Low code') : t('High code')} value={g[k]} min={0} max={4095} step={1} show={g[k]} reset={null}
             onChange={(c) => set({ [k]: k === 'low' ? Math.min(c, g.high) : Math.max(c, g.low), prof: 'CUST' })}
           />
         ))}
         <p className="flex gap-1.5 text-[11px] text-muted">
           <Info size={13} className="shrink-0" />
-          Raw DAC codes 0–4095. The ZT703S generator has no voltage calibration; measure the output with the scope.
+          {t('Raw DAC codes 0–4095. This generator has no voltage calibration; measure the output with the scope.')}
         </p>
       </div>
     </Panel>
   );
 }
 
-function OutputPanel({ g, model, over, set }: { g: Gen; model: Model; over: boolean; set: SetGen }) {
+function OutputPanel({ g, dev, over, set }: { g: Gen; dev: Device; over: boolean; set: SetGen }) {
   return (
-    <Panel title="Output">
+    <Panel title={t('Output')}>
       <button
         onClick={() => set({ out: !g.out })}
         disabled={over}
@@ -292,29 +295,27 @@ function OutputPanel({ g, model, over, set }: { g: Gen; model: Model; over: bool
           g.out ? 'border-success bg-success/15 text-success shadow-[0_0_24px_color-mix(in_srgb,var(--color-success)_var(--glow-box),transparent)]' : 'border-border bg-canvas text-muted hover:text-fg',
         )}
       >
-        <Power size={18} /> {g.out ? 'ON' : 'OFF'}
+        <Power size={18} /> {g.out ? t('ON') : t('OFF')}
       </button>
-      <p className="mt-2 text-[11px] text-muted">Output keeps running when you switch to another view.</p>
-      {genHalvesScope(model, g) && <p className="mt-2 flex gap-1.5 text-[11px] text-amber"><Info size={13} className="shrink-0" /> {HALVED_NOTE}</p>}
+      <p className="mt-2 text-[11px] text-muted">{t('Output keeps running when you switch to another view.')}</p>
+      {genHalved(dev, g) && <p className="mt-2 flex gap-1.5 text-[11px] text-amber"><Info size={13} className="shrink-0" /> {t(HALVED_NOTE)}</p>}
     </Panel>
   );
 }
 
-// ZT706S: module amplitude, 0.1 V steps, capped by shape and frequency (ampLimit). HDS25S: Vpp, 10 mV steps.
-function AmplitudePanel({ g, model, set }: { g: Gen; model: Model; set: SetGen }) {
-  const { min, max, dp } = MODELS[model].amplitude!, cap = max ?? ampLimit(g.shape, g.freq);
+// The 'amp' level: the device's steps (ZT706S module 0.1 V, FreeHDS 10 mV), capped by shape and frequency (ampLimit).
+function AmplitudePanel({ g, set }: { g: Gen; set: SetGen }) {
+  const spec = genSpec(useDevice()), { min, dp, note } = spec.amp, cap = ampLimit(spec, g.shape, g.freq);
   return (
-    <Panel title="Amplitude">
+    <Panel title={t('Amplitude')}>
       <div className="space-y-3">
         <Slider
-          label="Amplitude" value={Math.min(g.amp, cap)} min={min} max={cap} step={10 ** -dp} reset={null}
+          label={t('Amplitude')} value={Math.min(g.amp, cap)} min={min} max={cap} step={10 ** -dp} reset={null}
           show={<span className={clsx(g.amp > cap && 'text-danger')}>{g.amp.toFixed(dp)} V</span>} onChange={(a) => set({ amp: +a.toFixed(dp) })}
         />
         <p className="flex gap-1.5 text-[11px] text-muted">
           <Info size={13} className="shrink-0" />
-          {model === 'HDS25S'
-            ? 'Peak to peak at the load, from the scope\'s calibration: up to 5 V into High-Z, 2.5 V into 50 Ω (set on the scope).'
-            : `Nominal module amplitude, not measured. Up to ${cap.toFixed(1)} V for this shape and frequency.`}
+          {note ? msgText(note) : t('Nominal module amplitude, not measured. Up to {cap} V for this shape and frequency.', { cap: cap.toFixed(1) })}
         </p>
       </div>
     </Panel>
@@ -322,12 +323,12 @@ function AmplitudePanel({ g, model, set }: { g: Gen; model: Model; set: SetGen }
 }
 
 // ZT702S: a square wave at a fixed logic level, nothing to set (SOUR:VOLT is refused with -241).
-function LogicLevelPanel() {
+function LogicLevelPanel({ dev }: { dev: Device }) {
   return (
-    <Panel title="Level">
+    <Panel title={t('Level')}>
       <p className="flex gap-1.5 text-[11px] text-muted">
         <Info size={13} className="shrink-0" />
-        The ZT702S generator puts out a square wave at a fixed logic level of about 3 V. Its level can't be set.
+        {fixedLevelNote(dev)}
       </p>
     </Panel>
   );

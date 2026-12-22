@@ -3,12 +3,14 @@
 // The firmware answers one command at a time from a 256-byte reply buffer, so everything
 // goes through one FIFO chain. Replies are text lines or IEEE 488.2 `#<n><len>` blocks.
 
-import { familyOf, type LinkKind } from './device';
+import type { LinkKind } from './device';
+import { t } from './i18n';
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+const BUF_BYTES = 1 << 20; // a 512K-sample WAV:DATA? fits
 const IN_FLIGHT = 4; // the firmware parser's queue (scpi/parser.cpp)
 // Wireless: this many failed resyncs in a row (≥ ~17 s without an answer; module stalls last ≤ 6 s) close the
 // link, so the panel reconnects (onClose). A half-open WebSocket otherwise stays "connected" until TCP gives up.
@@ -17,7 +19,7 @@ const DEAD_SYNCS = 4;
 
 const VID = 0x0483;
 const PID = 0x572a;
-// OpenOSC's, then FreeHDS's (Owon HDS25S: its main image and loader both enumerate as 1209:0002).
+// OpenOSC's, then FreeHDS's (its main image and its loader both enumerate as 1209:0002).
 const IDS = [{ usbVendorId: VID, usbProductId: PID }, { usbVendorId: 0x1209, usbProductId: 0x0002 }];
 export const PORT_FILTERS = [{ usbVendorId: VID }, IDS[1]];
 
@@ -90,7 +92,7 @@ export class Link {
   closed = true;
   opens = 0; // one per open: a long operation tells its own connection from a later one
   swapped = false; // the meter shows its input 2 as CH1 (swapChan): set per link, by the handshake
-  private buf = new Uint8Array(1 << 20);
+  private buf = new Uint8Array(BUF_BYTES);
   private received = 0; // bytes ever pushed: a reply still arriving restarts its timeout
   private head = 0;
   private tail = 0;
@@ -111,20 +113,20 @@ export class Link {
     this.port = port;
   }
 
-  openTransport(t: Transport) {
-    this.attach(t);
+  openTransport(transport: Transport) {
+    this.attach(transport);
     this.port = null;
   }
 
-  private attach(t: Transport) {
-    this.transport = t;
-    this.kind = t.kind;
-    this.writer = t.writable.getWriter();
+  private attach(transport: Transport) {
+    this.transport = transport;
+    this.kind = transport.kind;
+    this.writer = transport.writable.getWriter();
     this.head = this.tail = 0;
     this.failedSyncs = 0;
     this.closed = false;
     this.opens++;
-    this.pumpDone = this.pump(t.readable);
+    this.pumpDone = this.pump(transport.readable);
   }
 
   private async pump(readable: ReadableStream<Uint8Array>) {
@@ -170,7 +172,16 @@ export class Link {
     const i = b.subarray(h, this.tail).indexOf(0x0a);
     if (i < 0) return null;
     this.head = h + i + 1;
-    return { text: dec.decode(b.subarray(h, h + i)).replace(/\r$/, '') };
+    const text = dec.decode(b.subarray(h, h + i)).replace(/\r$/, '');
+    this.drained();
+    return { text };
+  }
+
+  // Back to the start, and to the usual size after a large file (MMEM:DATA?) grew it: replies are copies.
+  private drained() {
+    if (this.head !== this.tail) return;
+    this.head = this.tail = 0;
+    if (this.buf.length > BUF_BYTES) this.buf = new Uint8Array(BUF_BYTES);
   }
 
   // The `#<1-9><length digits><bytes>` block at `h`: null while it is still arriving, undefined when no valid
@@ -186,7 +197,9 @@ export class Link {
     const end = h + 2 + d + +digits;
     if (this.tail < end + 1) return null;
     this.head = end + 1;
-    return { bin: b.slice(h + 2 + d, end) };
+    const bin = b.slice(h + 2 + d, end);
+    this.drained();
+    return { bin };
   }
 
   // `timeout` counts from the last byte received, not from the call: a large reply over a slow link (a
@@ -194,13 +207,13 @@ export class Link {
   private next(timeout: number) {
     return new Promise<Reply>((resolve, reject) => {
       let timer: ReturnType<typeof setTimeout>;
-      const arm = () => { timer = setTimeout(() => { this.waiter = null; reject(new Error('timeout')); }, timeout); };
+      const arm = () => { timer = setTimeout(() => { this.waiter = null; reject(new Error(t('timeout'))); }, timeout); };
       let seen = this.received;
       arm();
       this.waiter = () => {
         const r = this.take();
         if (r) { clearTimeout(timer); this.waiter = null; resolve(r); }
-        else if (this.closed) { clearTimeout(timer); this.waiter = null; reject(new Error('disconnected')); }
+        else if (this.closed) { clearTimeout(timer); this.waiter = null; reject(new Error(t('disconnected'))); }
         else if (this.received !== seen) { seen = this.received; clearTimeout(timer); arm(); }
       };
       this.waiter();
@@ -221,7 +234,7 @@ export class Link {
   tx<T>(fn: (run: Run) => Promise<T>): Promise<T> {
     const opens = this.opens;
     const job = this.chain.then(() => {
-      if (this.closed || this.opens !== opens) throw new Error('not connected');
+      if (this.closed || this.opens !== opens) throw new Error(t('not connected'));
       return fn((lines, timeout, each) => this.batch(lines, timeout, each));
     });
     this.chain = job.catch(() => {});
@@ -238,7 +251,7 @@ export class Link {
   // IN_FLIGHT lines go out past the last answered query: they all fit its 4-command parser queue, so no
   // line is ever left half-received behind a blocking command (3 s of that resets the parser: -102).
   private async batch(lines: Line[], timeout = 3000, each?: (r: Reply) => void): Promise<Reply[]> {
-    if (lines.some((l) => blockedHeader(headOf(l)))) throw new Error('blocked: firmware commands are disabled in this panel');
+    if (lines.some((l) => blockedHeader(headOf(l)))) throw new Error(t('blocked: firmware commands are disabled in this panel'));
     if (this.swapped) lines = lines.map((l) => (typeof l === 'string' ? swapChan(l) : { ...l, head: swapChan(l.head) }));
     if (this.failedSyncs) await this.resync();
     try {
@@ -283,11 +296,11 @@ export class Link {
       console.warn(`[openosc] no answer through ${DEAD_SYNCS} resyncs: closing the link to reconnect`);
       void this.close();
     }
-    throw new Error('timeout');
+    throw new Error(t('timeout'));
   }
 
   // A reply that arrives after its query timed out would answer the next query, and every later
-  // one, shifted by one. So: ask *IDN? and skip whatever comes first until the OpenOSC (or FreeHDS) answer.
+  // one, shifted by one. So: ask *IDN? and skip whatever comes first until the device's answer (a known family's).
   // Then a mark of this try's own (*ESE, unused by the panel, 0.20+), sent once an *IDN? answer is in (not
   // with it: the parser's 4-line queue may still hold the failed batch): over a stalled link an earlier try's
   // answer lands late, and taken for this one's it would leave one reply over for good.
@@ -311,7 +324,7 @@ export class Link {
     for (let marked = false; ;) {
       const r = await this.next(Math.max(1, end - performance.now()));
       if (idn && r.text === mark) return idn;
-      idn = r.text && familyOf(r.text) ? r.text : null;
+      idn = /^(OpenOSC|FreeHDS,)/.test(r.text ?? '') ? r.text! : null;
       if (!idn || marked) continue;
       marked = true;
       end = performance.now() + 1000;

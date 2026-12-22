@@ -1,8 +1,11 @@
 // Device facts for ZT703S / ZT706S on OpenOSC 0.21.x, from the SCPI reference + measurements on a
 // real ZT703S. Pickers use these lists
 // because the firmware rejects off-step V/div (-222) — never offer free entry for them.
+import { N_, t } from './i18n';
 import { dmmRangeText, dmmValueText, fmtHz, type DmmFormat } from './format';
 import { tcRange, type TcType } from './thermocouple';
+import type { Caps, GenCaps, Steps } from './caps';
+
 
 export type Mode = 'dmm' | 'scope' | 'gen' | 'bode';
 export type Profile = 'DS1052' | 'XDM1041';
@@ -10,10 +13,10 @@ export type Profile = 'DS1052' | 'XDM1041';
 // The second row of an instrument: views over the same profile and loop, so switching them never changes
 // the profile. The first is the default; an instrument with one has no row.
 export const WORKSPACES = {
-  dmm: [{ id: 'live', label: 'Live' }, { id: 'test', label: 'Test' }],
-  scope: [{ id: 'trace', label: 'Trace' }, { id: 'decoder', label: 'Decoder' }],
-  gen: [{ id: 'output', label: 'Output' }, { id: 'arb', label: 'Arbitrary' }],
-  bode: [{ id: 'sweep', label: 'Sweep' }],
+  dmm: [{ id: 'live', label: N_('Live') }, { id: 'test', label: 'Test' }],
+  scope: [{ id: 'trace', label: N_('Trace') }, { id: 'decoder', label: 'Decoder' }],
+  gen: [{ id: 'output', label: 'Output' }, { id: 'arb', label: N_('Arbitrary') }],
+  bode: [{ id: 'sweep', label: 'Sweep' }, { id: 'impedance', label: N_('Impedance') }],
 } as const satisfies Record<Mode, readonly { id: string; label: string }[]>;
 export type Workspace = (typeof WORKSPACES)[Mode][number]['id'];
 export const shownWorkspace = <T extends string>(list: readonly { id: T }[], saved: string | undefined): T =>
@@ -39,7 +42,10 @@ export function rssiOf(reply: string, kind: LinkKind): number | null {
 }
 // As the meter's Wireless Module menu shows it (firmware companion/signal_levels.hpp signalQuality).
 export const signalQuality = (dbm: number) => (dbm >= -60 ? 'Good' : dbm >= -75 ? 'Fair' : 'Weak');
-export const signalText = (dbm: number) => `${dbm} dBm (${signalQuality(dbm)})`;
+export const signalText = (dbm: number) => {
+  const q = signalQuality(dbm);
+  return t('{dbm} dBm ({quality})', { dbm, quality: q === 'Good' ? t('Good') : q === 'Fair' ? t('Fair') : t('Weak') });
+};
 
 // The panel's own warning, not the meter's grading: at the 2026-12-04 bench -76…-80 dBm ran clean at 16.5 dBm
 // TX while -85 dBm failed, so the meter's Weak alone would warn on a working link. A slow or lost poll counts
@@ -60,11 +66,12 @@ export function nextSignal(s: Signal, dbm: number | null, ms: number): Signal {
 // The warning while it shows, with the remedy that fits the link (TX power is a Wi-Fi setting); null otherwise.
 export function signalWarning(s: Signal, kind: LinkKind): string | null {
   if (!s.warn || s.hidden || kind === 'usb') return null;
-  const level = s.dbm === null ? '' : ` (${s.dbm} dBm)`;
   const fix = kind === 'wifi'
-    ? 'Move the meter closer to the router, or raise Wi-Fi TX power on the meter (Settings → Wireless Module).'
-    : 'Move the meter closer to this computer.';
-  return `${LINK_LABEL[kind]} link unstable${level}: the panel may freeze or drop. ${fix}`;
+    ? t('Move the meter closer to the router, or raise Wi-Fi TX power on the meter (Settings → Wireless Module).')
+    : t('Move the meter closer to this computer.');
+  return s.dbm === null
+    ? t('{link} link unstable: the panel may freeze or drop. {fix}', { link: LINK_LABEL[kind], fix })
+    : t('{link} link unstable ({dbm} dBm): the panel may freeze or drop. {fix}', { link: LINK_LABEL[kind], dbm: s.dbm, fix });
 }
 
 // The module's WebSocket answers 409 until TCP keepalive drops a half-open client: idle 15 s + 3 × 5 s
@@ -78,12 +85,10 @@ export const TIMEBASES = [
   1, 2, 5, 10, 20,
 ];
 
-// Roll runs with Auto sweep from 200 ms/div (wiki: Oscilloscope → Roll mode; the board's rollFrom), Edge trigger
-// only (firmware request.hpp rolling(): a qualified type takes finite records).
-export const isRolling = (s: TimePerDiv & { roll: boolean; sweep: string; trig: { type: string } }, model: Model) =>
-  s.roll && s.sweep === 'AUTO' && tdiv(s, model) >= MODELS[model].rollFrom && s.trig.type === 'EDGE';
-// The meter's X-Y caps the timebase at 100 ms/div (firmware trace_move.hpp MaximumTimebaseNs: Roll starts above).
-export const xyTbMax = (model: Model) => MODELS[model].timebases.indexOf(100e-3);
+// Roll runs with Auto sweep from the device's roll timebase (`caps.scope.rollTb`), Edge trigger only (a qualified
+// type takes finite records).
+export const isRolling = (s: { roll: boolean; sweep: string; tb: number; trig: { type: string } }, rollTb: number) =>
+  s.roll && s.sweep === 'AUTO' && s.tb >= rollTb && s.trig.type === 'EDGE';
 
 // Scope persistence in ms, the meter's list (ui/scope/control_properties.cpp Persistences); its Infinite is 65535.
 export const PERSIST_INFINITE = 65535;
@@ -92,21 +97,17 @@ export type Persist = (typeof PERSISTENCES)[number];
 
 // mV/div at the input, before probe ratio.
 export const VDIV_MV = [20, 40, 50, 100, 200, 500, 1000, 2000, 2500, 5000, 10000];
-// Probe ratios the firmware takes (CHANn:PROB); 20 and 200 from the 0.22 level (acquisition/probe_attenuation.hpp).
-const PROBES = [1, 10, 50, 100, 500, 1000, 10000];
-const PROBES_V022 = [1, 10, 20, 50, 100, 200, 500, 1000, 10000];
-export const probesFor = (fw: string | undefined, model: Model) => MODELS[model].probes ?? (fwHas(fw, 'v022') ? PROBES_V022 : PROBES);
-const MEM_DEPTHS = [65536, 131072, 262144, 524288];
+export const MEM_DEPTHS = [65536, 131072, 262144, 524288];
 
 export type Shape = 'SIN' | 'SQU' | 'TRI' | 'HALF' | 'POS' | 'RAMP' | 'PULS';
 export const SHAPES: { id: Shape; label: string }[] = [
   { id: 'SIN', label: 'Sine' },
   { id: 'SQU', label: 'Square' },
-  { id: 'TRI', label: 'Triangle' },
-  { id: 'HALF', label: 'Half sine' },
-  { id: 'POS', label: 'Positive sine' },
-  { id: 'RAMP', label: 'Ramp' },
-  { id: 'PULS', label: 'Pulse' }, // HDS25S: its duty is SOUR:PULS:DCYC; the square stays at 50 %
+  { id: 'TRI', label: N_('Triangle') },
+  { id: 'HALF', label: N_('Half sine') },
+  { id: 'POS', label: N_('Positive sine') },
+  { id: 'RAMP', label: N_('Ramp') },
+  { id: 'PULS', label: 'Pulse' }, // only where the device plays it (genShapes)
 ];
 // The generator's function: a built-in shape, or the arbitrary waveform (AWG) loaded on the meter.
 export type GenFunc = Shape | 'ARB';
@@ -119,115 +120,21 @@ export const genSummary = (g: { shape: GenFunc; freq: number }) => (g.shape === 
 // are set on the meter only.
 export type TrigType = 'EDGE' | 'PULS' | 'RUNT' | 'SLOP' | 'VID';
 export const TRIG_TYPES: { id: Exclude<TrigType, 'VID'>; label: string }[] = [
-  { id: 'EDGE', label: 'Edge' },
+  { id: 'EDGE', label: N_('Edge') },
   { id: 'PULS', label: 'Pulse' },
-  { id: 'RUNT', label: 'Runt' },
-  { id: 'SLOP', label: 'Rise/fall' },
+  { id: 'RUNT', label: N_('Runt') },
+  { id: 'SLOP', label: N_('Rise/fall') },
 ];
 // What TRIG:MODE? may answer: the offered types plus Video.
-export const TRIG_READ_TYPES: TrigType[] = [...TRIG_TYPES.map((t) => t.id), 'VID'];
+export const TRIG_READ_TYPES: TrigType[] = [...TRIG_TYPES.map((x) => x.id), 'VID'];
 // TRIG:WHEN. Any is offered for Runt only; the firmware also accepts it for Pulse (measured 0.21.19).
 export type TrigWhen = 'ANY' | 'LESS' | 'GRE' | 'INS' | 'OUTS';
 // Runt and Rise/fall trigger on a band (TRIG:LEV:LOW/HIGH), the others on TRIG:EDGE:LEV.
-export const isBand = (t: TrigType) => t === 'RUNT' || t === 'SLOP';
+export const isBand = (x: TrigType) => x === 'RUNT' || x === 'SLOP';
 export const TRIG_TIME = { min: 1e-9, max: 1 }; // TRIG:TIME:LOW/UPP, seconds (TriggerSettings)
 // The band level a Runt or Rise/fall trigger decides on (firmware docs/SCOPE_TRIGGERS.md): a positive runt
 // its low, a negative one its high; a rise its high, a fall its low.
-export const decidesHigh = (t: { type: TrigType; slope: 'POS' | 'NEG' }) => (t.type === 'SLOP') === (t.slope === 'POS');
-
-// Per-model limits, from OpenOSC 0.21.7 source (generator/waveform.hpp, generator/capabilities.hpp,
-// module_wave.cpp, acquisition/interleave.hpp) and the wiki's Supported Devices / Signal Generator.
-// The ZT boards share scope timebases, V/div steps, DMM functions and the SCPI dialects; DMM ranges
-// and resolution come from the device itself. ZT706S values are the firmware's nominal ones:
-// upstream marks that board "not yet run on hardware". ZT702S: the one-channel port
-// (bve/OpenOSC-ZT702S, SYST:CAP? MODEL=ZT702S,CHAN=1,GEN=PIN,DMM=9999,INTL=NONE, no BODE), measured on an XE-702S.
-// HDS25S: the Owon HDS25S on FreeHDS firmware (familyOf below; SYST:CAP? MODEL=HDS25S,CHAN=2,REC=8000,INTL=AUTO)
-// with its own scope steps; values from FreeHDS's source and docs, run on an HDS25S.
-export type Model = 'ZT702S' | 'ZT703S' | 'ZT706S' | 'HDS25S';
-// SYST:CAP? (0.23 level): `KEY=value` fields, MODEL the board. null: no MODEL, or one this panel doesn't know.
-export const capsField = (reply: string, key: string) => reply.split(',').find((f) => f.startsWith(`${key}=`))?.slice(key.length + 1).trim();
-export function capsModel(reply: string): Model | null {
-  const model = capsField(reply, 'MODEL');
-  return model === 'ZT702S' || model === 'ZT703S' || model === 'ZT706S' || model === 'HDS25S' ? model : null;
-}
-
-// Firmware families. OpenOSC: *IDN? `OpenOSC,DS1052|XDM1041,<serial>,<version>`, its profile the second field.
-// FreeHDS: `FreeHDS,HDS25S,<serial>,<its own version>` (a sister model its own name, as HDS272S; one board); it answers OpenOSC's commands at the
-// level SYST:CAP? OPENOSC names, which every FW gate reads, and SYST:MODE? (SCOP, DMM, GEN) says its profile.
-type Family = 'openosc' | 'freehds';
-export const familyOf = (idn: string): Family | null => (idn.startsWith('OpenOSC') ? 'openosc' : idn.startsWith('FreeHDS,') ? 'freehds' : null);
-export const fwText = (idn: { fw: string; freehds?: string } | null) => (idn?.freehds ? `FreeHDS ${idn.freehds}` : `OpenOSC ${idn?.fw ?? '?'}`);
-// FreeHDS's SYST:MODE?: the profile its screen serves; null on the generator screen (the profile stays as it was).
-export const modeProfile = (reply: string): Profile | null => (/^SCOP/i.test(reply) ? 'DS1052' : /^DMM/i.test(reply) ? 'XDM1041' : null);
-// What the ZT boards share: the steps above, Roll from 200 ms/div, probes by firmware level, OUTP:STAR RESTore.
-const ZT_BOARD = { timebases: TIMEBASES, vdivMv: VDIV_MV, rollFrom: 0.2, probes: null, restore: true };
-export const MODELS: Record<Model, {
-  maxHz: Record<Shape, number>; // 0: the shape doesn't exist on this model
-  minHz: number;
-  duty: { min: number; max: number; step: number; shape?: Shape }; // SOUR:PULS:DCYC, the square's unless `shape`
-  levels: boolean; // ZT703S: DAC level profiles / codes / square drive
-  amplitude: { min: number; max: number | null; dp: number } | null; // SOUR:VOLT (V) in 10^-dp steps; max null: ampLimit. ZT706S: its module
-  restore: boolean; // OUTP:STAR RESTore
-  counts: number;
-  channels: 1 | 2; // scope inputs (SYST:CAP? CHAN)
-  bode: boolean; // a sine generator and two channels
-  interleave: boolean; // ACQ:INT (SYST:CAP? INTL)
-  depths: number[]; // ACQ:MDEP choices, the whole budget (two channels share it); one: the fixed record
-  timebases: number[]; // TIM:SCAL steps; the store's `tb` indexes these
-  vdivMv: number[]; // CHANn:SCAL steps at the input
-  rollFrom: number; // s/div where Roll starts
-  probes: number[] | null; // CHANn:PROB; null: by firmware level (probesFor)
-  arb: { minPts: number; maxPts: number; maxRate: number } | null; // AWG table and S/s (firmware docs/AWG.md)
-}> = {
-  ZT702S: {
-    // A logic-level square (about 3 V) on the probe terminal from a timer: SOUR:FUNC takes SQU only, 0.1 Hz to 5 MHz.
-    maxHz: { SIN: 0, SQU: 5_000_000, TRI: 0, HALF: 0, POS: 0, RAMP: 0, PULS: 0 },
-    minHz: 0.1,
-    duty: { min: 0, max: 100, step: 0.5 },
-    levels: false, amplitude: null, counts: 9999,
-    channels: 1, bode: false, interleave: false, depths: [4096, 8192, 16384, 32768], ...ZT_BOARD, arb: null,
-  },
-  ZT703S: {
-    // Sine at exactly 344 kHz is rejected on hardware, so the UI ceiling sits just below.
-    maxHz: { SIN: 343_999, SQU: 1_000_000, TRI: 100_000, HALF: 129_000, POS: 294_000, RAMP: 100_000, PULS: 0 },
-    minHz: 0.001,
-    duty: { min: 0, max: 100, step: 0.1 },
-    levels: true, amplitude: null, counts: 25000,
-    channels: 2, bode: true, interleave: true, depths: MEM_DEPTHS, ...ZT_BOARD,
-    // The DAC ceiling on the fastest clock: 6.25 MS/s at 200 MHz (USB), 10 MS/s at 280/360 MHz (wireless links
-    // may run those). Above the running clock's ceiling the meter refuses with -222.
-    arb: { minPts: 2, maxPts: 1024, maxRate: 10_000_000 },
-  },
-  ZT706S: {
-    maxHz: { SIN: 10_000_000, SQU: 2_000_000, TRI: 2_000_000, HALF: 2_000_000, POS: 2_000_000, RAMP: 200_000, PULS: 0 },
-    minHz: 1,
-    duty: { min: 1, max: 100, step: 0.1 },
-    levels: false, amplitude: { min: 0, max: null, dp: 1 }, counts: 66000,
-    channels: 2, bode: true, interleave: true, depths: MEM_DEPTHS, ...ZT_BOARD,
-    arb: { minPts: 20, maxPts: 255, maxRate: 200_000_000 },
-  },
-  HDS25S: {
-    // FPGA DDS (src/gen.h, gen.c): no triangle or half sines, a pulse; any frequency above 0 (1 mHz shown).
-    maxHz: { SIN: 25_000_000, SQU: 10_000_000, TRI: 0, HALF: 0, POS: 0, RAMP: 1_000_000, PULS: 10_000_000 },
-    minHz: 0.001,
-    duty: { min: 1, max: 99, step: 1, shape: 'PULS' },
-    // Vpp at the load, 10 mV-5 V (2.5 V into 50 Ω: OUTP:LOAD); the output is always off at power-up.
-    levels: false, amplitude: { min: 0.01, max: 5, dp: 2 }, restore: false, counts: 20000,
-    // One 8000-point record a channel; no ACQ:INT: it interleaves CH1 alone up to 2 µs/div by itself.
-    channels: 2, bode: true, interleave: false, depths: [8000],
-    // src/timebase.c (Roll from 100 ms/div), src/scope.c ranges, CHANn:PROB in src/zoyi_scpi.c.
-    timebases: [
-      5e-9, 10e-9, 20e-9, 50e-9, 100e-9, 200e-9, 500e-9,
-      1e-6, 2e-6, 5e-6, 10e-6, 20e-6, 50e-6, 100e-6, 200e-6, 500e-6,
-      1e-3, 2e-3, 5e-3, 10e-3, 20e-3, 50e-3, 100e-3, 200e-3, 500e-3,
-      1, 2, 5, 10,
-    ],
-    vdivMv: [10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000],
-    rollFrom: 0.1, probes: [1, 10, 100, 1000],
-    // 2-1024 points (8 DDS table entries each at 1024); 20 MS/s keeps 2 points at the 10 MHz square limit
-    arb: { minPts: 2, maxPts: 1024, maxRate: 20_000_000 },
-  },
-};
+export const decidesHigh = (x: { type: TrigType; slope: 'POS' | 'NEG' }) => (x.type === 'SLOP') === (x.slope === 'POS');
 
 // RC servo tester: a 50 Hz square, pulse width in µs, duty = width ÷ 20 ms. The firmware keeps duty in 0.1 %
 // steps (permille), so widths move in 20 µs. Angle spans: standard 1.0–2.0 ms, wide 0.5–2.5 ms (SG90-type).
@@ -247,58 +154,15 @@ export const widthAngle = (us: number, span: ServoSpan) => {
   return us >= lo && us <= hi ? ((us - lo) / (hi - lo)) * 180 : null;
 };
 
-// Controls a model can't use stay on screen, disabled with one of these as the reason.
-export const oneInput = (model: Model) => MODELS[model].channels === 1;
-export const ONE_INPUT = 'The ZT702S has one input';
-export const SQUARE_ONLY = 'The ZT702S generator plays a square only';
-export const NO_BODE = 'Bode needs a sine generator and CH2: the ZT702S has neither';
-export const AUTO_INTERLEAVE = 'The HDS25S interleaves CH1 alone by itself, up to 2 µs/div';
-// The Waveform buttons: OpenOSC's six, the ones a board lacks greyed with why, and Pulse where a board plays it.
-export const genShapes = (model: Model) => SHAPES.filter((s) => s.id !== 'PULS' || MODELS[model].maxHz.PULS > 0);
-export const noShape = (model: Model, label: string) => (model === 'ZT702S' ? SQUARE_ONLY : `The ${model} generator has no ${label.toLowerCase()}`);
-// AWG over SCPI: OpenOSC 0.22.1, gated at the panel's 0.22 level. null: available; else why not.
-export const arbBlocker = (model: Model, fw: string | undefined): string | null =>
-  !MODELS[model].arb ? SQUARE_ONLY : fwHas(fw, 'v022') ? null : `The arbitrary waveform needs OpenOSC ${FW.v022} or newer`;
-// Why a workspace can't open on this meter (shown as its tooltip), or null.
-export const workspaceBlocker = (id: Workspace, model: Model, fw: string | undefined) => (id === 'arb' ? arbBlocker(model, fw) : null);
 // The shape with the highest frequency limit: SOUR:FUNC to it is accepted at any frequency another shape took.
-export const widestShape = (model: Model): Shape => {
-  const m = MODELS[model].maxHz;
-  return SHAPES.map((s) => s.id).reduce((w, s) => (m[s] > m[w] ? s : w));
-};
+export const widestShape = (m: GenCaps['maxHz']): Shape => SHAPES.map((s) => s.id).reduce((w, s) => (m[s] > m[w] ? s : w));
 
-// "0.21.9" ≥ "0.21.8"; an unknown version counts as old.
-export function fwAtLeast(fw: string | undefined, min: string): boolean {
-  const a = (fw ?? '').match(/\d+/g)?.map(Number) ?? [], b = min.split('.').map(Number);
-  for (let i = 0; i < b.length; i++) if ((a[i] ?? -1) !== b[i]) return (a[i] ?? -1) > b[i];
-  return true;
-}
-// The oldest firmware the panel supports and the first firmware of each gated feature.
-// desktop: WAV:FRAM?, WAV:POIN:MODE PEAK, WAV:MEAS?, MMEM (firmware docs/SCPI_DESKTOP.md).
-// dacCap: a limit, not a feature (genMaxHz). qualTrig: TRIG:MODE PULS/RUNT/SLOP and their settings.
-// v022: everything 0.22 adds that the panel sends or formats differently (grouped ACQ:STAT?/ACQ:SETT?,
-// probes 20/200, SYST:DMM:TEMP:TYPE, per-value R/C prefix). One level, not one gate per pre-release:
-// 0.22.0-0.22.11 count as 0.21. Values only newer firmware reports (VID, CNT?) need no gate.
-// v023: SYST:CAP? (0.23.3), SYST:WIRE:RSSI? (0.23.5), SYST:DMM:CONT? WARN* (0.23.7),
-// DISP:CONT? POSITION<n> and SYST:SET? "display.swap_channels" (0.23.3); 0.23.0-0.23.6 count as 0.22.
-// rcDec: decoders MAVLink, SBUS, CRSF, DShot and IR RC-5/RC-6 (0.23.20).
-export const FW = { min: '0.21.4', dacCap: '0.21.8', desktop: '0.21.9', qualTrig: '0.21.19', v022: '0.22.12', v023: '0.23.7', rcDec: '0.23.20' } as const;
-type FwFeature = keyof typeof FW;
-// Below the minimum or unreadable: no gated feature at all.
-export const fwHas = (fw: string | undefined, f: FwFeature) => fwAtLeast(fw, FW.min) && fwAtLeast(fw, FW[f]);
+// The meter's Display → Samples choices, in its REDUCTION row's index order (DISP:CONT:OPT? REDUCTION).
+export const REDUCTIONS = ['PEAK', 'MEAN', 'AUTO'] as const;
+export type Reduction = (typeof REDUCTIONS)[number];
 
 // SYST:SET? "display.swap_channels": a JSON Boolean. Anything else (NAN, an error text) reads as not swapped.
 export const parseSwap = (reply: string) => reply.trim() === 'true';
-
-// ZT703S from 0.21.8: on the 200 MHz profile (the only one with USB) a DAC update takes ≥ 32 timer
-// ticks, so a DAC shape plays at most 200 MHz / 32 / 28 points = 223.2 kHz (waveform.hpp
-// SlowProfileTimerTicks, maximumMillihertz). Older firmware keeps the measured 0.21.4/0.21.5 limits.
-const ZT703S_DAC_MAX = 223_214;
-export function genMaxHz(model: Model, fw: string | undefined): Record<Shape, number> {
-  const m = MODELS[model].maxHz;
-  if (model !== 'ZT703S' || !fwHas(fw, 'dacCap')) return m;
-  return { ...m, SIN: Math.min(m.SIN, ZT703S_DAC_MAX), POS: Math.min(m.POS, ZT703S_DAC_MAX) };
-}
 
 // ACQ:INT:STAT? blocker bits: why a requested interleave is not in force.
 // Names follow InterleaveConditions::Blocker (acquisition/interleave.hpp).
@@ -308,41 +172,43 @@ const INTERLEAVE_BLOCKERS: [number, string][] = [
 ];
 export const interleaveBlockers = (bits: number) => INTERLEAVE_BLOCKERS.filter(([b]) => bits & b).map(([, name]) => name);
 
-// ZT706S module: highest amplitude (V) for a shape at a frequency (module_wave.cpp limitMillivolts).
-export function ampLimit(shape: GenFunc, hz: number): number {
-  if (shape === 'SIN') return hz < 1e6 ? 5 : hz < 7e6 ? 4 : hz < 10e6 ? 3.5 : 3;
-  if (shape === 'TRI' || shape === 'HALF' || shape === 'POS') return hz < 1e6 ? 5 : 4;
-  return shape === 'RAMP' ? 4 : 5;
+// The highest amplitude (V) for a shape at a frequency: the device's bands, each up to (not at) its Hz.
+export function ampLimit(gen: GenCaps, shape: GenFunc, hz: number): number {
+  const a = gen.ampMax;
+  if (!a) return Infinity;
+  const s = a.shapes[shape];
+  return s ? (s.bands.find(([below]) => hz < below)?.[1] ?? s.rest) : a.rest;
 }
-
-// ZT706S: the highest sine the module plays at an amplitude (capabilities.hpp sineMaximumMillihertz).
-const sineMaxAt = (volts: number) => (volts <= 3 ? 10e6 : volts <= 3.5 ? 9.52e6 : volts <= 4 ? 6.9e6 : 995e3);
+// The highest sine at an amplitude: each band up to and at its V.
+const sineMaxAt = (s: Steps, volts: number) => s.bands.find(([upTo]) => volts <= upTo)?.[1] ?? s.rest;
 
 // ZT703S: the generator's DAC stream shares the bus with the capture, so the scope's maximum sample
 // rate is halved while it runs (firmware bus_load.cpp); AWG plays through the same DAC. A Dedicated square on PWM (drive PWM, or from
 // 1 kHz: waveform.hpp Levels::pwm) and the ZT706S module (UART) don't load the bus.
-export function genHalvesScope(model: Model, g: { out: boolean; shape: GenFunc; prof: string; drive: string; freq: number }): boolean {
+export function genHalvesScope(gen: GenCaps, g: { out: boolean; shape: GenFunc; prof: string; drive: string; freq: number }): boolean {
   const pwm = g.shape === 'SQU' && g.prof === 'DED' && (g.drive === 'PWM' || g.freq >= 1000);
-  return model === 'ZT703S' && g.out && !pwm;
+  return gen.halvesScope && g.out && !pwm;
 }
-export const HALVED_NOTE = 'Generator on: scope max sample rate is halved while it runs (the DAC shares the bus with the capture).';
+export const HALVED_NOTE = N_('Generator on: scope max sample rate is halved while it runs (the DAC shares the bus with the capture).');
 
 // Top of a Bode sweep: the sine limit, on the ZT706S also capped by the amplitude set.
-export const bodeMaxHz = (model: Model, volts: number, fw: string | undefined) =>
-  Math.min(genMaxHz(model, fw).SIN, model === 'ZT706S' ? sineMaxAt(volts) : Infinity);
+export const bodeMaxHz = (gen: GenCaps, volts: number) => Math.min(gen.maxHz.SIN, gen.sineByAmp ? sineMaxAt(gen.sineByAmp, volts) : Infinity);
 
 // A Bode point's timebase: at least 4 periods on the 10 divisions.
-export const bodeTimebase = (f: number, model: Model) => MODELS[model].timebases.find((t) => t * 10 >= 4 / f) ?? MODELS[model].timebases.at(-1)!;
+export const bodeTimebase = (f: number, timebases: number[]) => timebases.find((tb) => tb * 10 >= 4 / f) ?? timebases.at(-1)!;
 
 // Estimated sweep time (s), fitted on a ZT703S (0.21.14): per point the settle plus 3 records
 // (r = 10 × the timebase at 32 768 per channel), each arriving every 2r below 1 s and r + ~1.2 s above,
-// at least ~0.5 s of commands and transfer; the ZT706S module adds ~0.6 s per command.
+// at least ~0.5 s of commands and transfer; the ZT706S module adds ~0.6 s per command (gen.settleS).
 // Wi-Fi / Bluetooth (2048-sample points, ZT703S 0.22.20): records about one apart, 2.5 records + 0.2 s after
 // the settle (1 Hz 17.9 s, 13 Hz 1.7, ≥ 80 Hz 0.2–0.4; a 1 s record, 4 Hz, took 6.7 s: the meter's 1 s wait).
-export const bodeEta = (plan: number[], model: Model, via: LinkKind = 'usb') => plan.reduce((s, f) => {
-  const r = 10 * bodeTimebase(f, model), settle = Math.max(0.08, 5 / f);
-  const point = via === 'usb' ? Math.max(0.5, settle + 3 * (r + Math.min(r, 1.2))) : settle + 2.5 * r + 0.2;
-  return s + point + (model === 'ZT706S' ? 0.6 : 0);
+// `tone` (WAV:TONE?, ZT703S 0.23.31 USB): the settle, then two records ~1.25 r apart and the short replies (1 Hz
+// 17.7 s, 4 Hz 3.8, 13 Hz 1.7, 30 Hz 0.77, 100 Hz 0.25), plus the panel's point commands, OUTP? and re-ranging
+// (~0.07 s: owner bench 100 Hz–223 kHz at 50 a decade, 168 points, ~45 s); wireless adds its round trips.
+export const bodeEta = (plan: number[], c: Pick<Caps, 'gen' | 'scope' | 'tone'>, via: LinkKind = 'usb') => plan.reduce((s, f) => {
+  const r = 10 * bodeTimebase(f, c.scope.timebases), tone = c.tone, settle = Math.max(0.08, 5 / f), usb = via === 'usb';
+  const point = tone ? settle + 2.5 * r + (usb ? 0.17 : 0.4) : usb ? Math.max(0.5, settle + 3 * (r + Math.min(r, 1.2))) : settle + 2.5 * r + 0.2;
+  return s + point + (c.gen?.settleS ?? 0); // shown only on the Bode tab, which needs a generator
 }, 0);
 
 // The Bode view shows a "slow signal" line on these points (they take ~3.5–24 s). Rounded like the
@@ -358,9 +224,9 @@ export const BODE_PPD = [5, 10, 20, 50]; // preset points per decade
 export const BODE_COUNTS = [25, 50, 100, 200]; // Custom: points in the range
 const BODE_MIN_SPAN = 1.01;
 export function bodeRangeError(start: number, stop: number): string | null {
-  if (start < BODE_MIN_HZ) return `Start can't go below ${fmtHz(BODE_MIN_HZ)}.`;
-  if (start >= stop) return `Start (${fmtHz(start)}) must be below Stop (${fmtHz(stop)}).`;
-  if (stop < BODE_MIN_SPAN * start) return `Stop must be at least 1 % above Start: ${fmtHz(BODE_MIN_SPAN * start)} or more.`;
+  if (start < BODE_MIN_HZ) return t("Start can't go below {min}.", { min: fmtHz(BODE_MIN_HZ) });
+  if (start >= stop) return t('Start ({start}) must be below Stop ({stop}).', { start: fmtHz(start), stop: fmtHz(stop) });
+  if (stop < BODE_MIN_SPAN * start) return t('Stop must be at least 1 % above Start: {min} or more.', { min: fmtHz(BODE_MIN_SPAN * start) });
   return null;
 }
 
@@ -382,41 +248,33 @@ export function bodeSweepPlan(b: { start: number; stop: number; custom: boolean;
 
 export type DmmFunc =
   | 'VDC' | 'VAC' | 'MVDC' | 'MVAC' | 'ADC' | 'AAC' | 'MADC' | 'MAAC'
-  | 'RES' | 'CONT' | 'DIOD' | 'CAP' | 'TEMP';
+  | 'RES' | 'CONT' | 'DIOD' | 'CAP' | 'TEMP' | 'LOOP';
 
 // Ranges come from the device (SYST:DMM:RANG:LIST?). `dp`: a function it lists none for shows one
 // layout, base unit and that many decimals (measured on the ZT703S; diode also OpenOSC dmm/scale.hpp).
 const DMM_FUNCS: { id: DmmFunc; label: string; short: string; base: string; dp?: number }[] = [
-  { id: 'VDC', label: 'DC Voltage', short: 'V⎓', base: 'V' },
-  { id: 'VAC', label: 'AC Voltage', short: 'V~', base: 'V' },
-  { id: 'MVDC', label: 'DC Millivolts', short: 'mV⎓', base: 'V' },
-  { id: 'MVAC', label: 'AC Millivolts', short: 'mV~', base: 'V' },
-  { id: 'ADC', label: 'DC Current', short: 'A⎓', base: 'A' },
-  { id: 'AAC', label: 'AC Current', short: 'A~', base: 'A' },
-  { id: 'MADC', label: 'DC Milliamps', short: 'mA⎓', base: 'A' },
-  { id: 'MAAC', label: 'AC Milliamps', short: 'mA~', base: 'A' },
-  { id: 'RES', label: 'Resistance', short: 'Ω', base: 'Ω' },
-  { id: 'CONT', label: 'Continuity', short: '•))', base: 'Ω', dp: 2 },
-  { id: 'DIOD', label: 'Diode', short: '→|', base: 'V', dp: 3 },
-  { id: 'CAP', label: 'Capacitance', short: '⊣⊢', base: 'F' },
-  { id: 'TEMP', label: 'Temperature', short: '°C', base: '°C', dp: 1 },
+  { id: 'VDC', label: N_('DC Voltage'), short: 'V⎓', base: 'V' },
+  { id: 'VAC', label: N_('AC Voltage'), short: 'V~', base: 'V' },
+  { id: 'MVDC', label: N_('DC Millivolts'), short: 'mV⎓', base: 'V' },
+  { id: 'MVAC', label: N_('AC Millivolts'), short: 'mV~', base: 'V' },
+  { id: 'ADC', label: N_('DC Current'), short: 'A⎓', base: 'A' },
+  { id: 'AAC', label: N_('AC Current'), short: 'A~', base: 'A' },
+  { id: 'MADC', label: N_('DC Milliamps'), short: 'mA⎓', base: 'A' },
+  { id: 'MAAC', label: N_('AC Milliamps'), short: 'mA~', base: 'A' },
+  { id: 'RES', label: N_('Resistance'), short: 'Ω', base: 'Ω' },
+  { id: 'CONT', label: N_('Continuity'), short: '•))', base: 'Ω', dp: 2 },
+  { id: 'DIOD', label: N_('Diode'), short: '→|', base: 'V', dp: 3 },
+  { id: 'CAP', label: N_('Capacitance'), short: '⊣⊢', base: 'F' },
+  { id: 'TEMP', label: N_('Temperature'), short: '°C', base: '°C', dp: 1 },
+  // The meter's 4-20 mA loop: mA DC with the span worked out from it (loop.ts). Its ranges are the mA ones.
+  { id: 'LOOP', label: N_('4-20 mA Loop'), short: '4-20', base: 'A' },
 ];
 export const funcInfo = (id: DmmFunc) => DMM_FUNCS.find((x) => x.id === id)!;
 
 export const HOLD_MODES = ['MAN', 'DEL', 'STAB', 'AUTO'] as const;
 export type HoldMode = (typeof HOLD_MODES)[number];
 
-// A meter's vernier (FreeHDS: TIM:VERN) sets values between the steps. `tb` and `vdivMv` are then the nearest step,
-// `tbFine` (s) and `vdivFine` (mV at the input) the value itself; undefined on a step.
-export type TimePerDiv = { tb: number; tbFine?: number };
-export const tdiv = (s: TimePerDiv, model: Model) => s.tbFine ?? MODELS[model].timebases[s.tb];
-// A channel's volts per division at the probe tip.
-export const vdiv = (c: { vdivMv: number; vdivFine?: number; probe: number }) => ((c.vdivFine ?? c.vdivMv) * c.probe) / 1000;
-// `v` unless it is `step` give or take the reply's rounding: a vernier's three digits are 0.1 % apart at least.
-export const offStep = (v: number, step: number) => (v > 0 && Math.abs(v / step - 1) > 5e-4 ? v : undefined);
-// The place in a step list, i ± ½ between two steps, and the step a move to `to` lands on: from between, the next one.
-export const stepPos = (list: number[], i: number, fine?: number) => (fine === undefined ? i : fine > list[i] ? i + 0.5 : i - 0.5);
-export const stepTo = (from: number, to: number, count: number) => Math.min(count - 1, Math.max(0, to > from ? Math.floor(to) : Math.ceil(to)));
+export const vdiv = (c: { vdivMv: number; probe: number }) => (c.vdivMv * c.probe) / 1000;
 
 // Hazardous live voltage (common touch limits: 60 V DC, 30 V AC rms). OL on the top V range is above
 // 1000 V. The firmware warns about neither (upstream #42).
@@ -432,7 +290,7 @@ export function hazard(func: DmmFunc, v: number | null, over: boolean, topRange:
   if (func !== 'VDC' && func !== 'VAC') return null;
   const w = meter ?? FIXED, [key, unit] = KIND[func], limit = w[key];
   const live = v !== null && !over && w.on && (meter ? Math.abs(v) >= (showing ? 0.95 : 1) * limit : Math.abs(v) > limit);
-  return (over && topRange) || live ? `Hazardous voltage: above ${limit} V ${unit}` : null;
+  return (over && topRange) || live ? t('Hazardous voltage: above {limit} V {unit}', { limit, unit }) : null;
 }
 
 const PREFIX: [number, string][] = [[1e6, 'M'], [1e3, 'k'], [1, ''], [1e-3, 'm'], [1e-6, 'µ'], [1e-9, 'n'], [1e-12, 'p']];
@@ -462,7 +320,7 @@ function dmmSpan(func: DmmFunc, top: number, counts: number, tc: TcType | null, 
   }
   if (func === 'DIOD') return [0, 3.3];
   if (func === 'CONT') return [0, counts / 100];
-  return [func.endsWith('DC') ? -top : 0, top];
+  return [func.endsWith('DC') || func === 'LOOP' ? -top : 0, top];
 }
 
 // A function's base unit; temperature follows the meter's °C/°F setting.
@@ -470,8 +328,8 @@ export const dmmBase = (func: DmmFunc, fahrenheit: boolean) => (fahrenheit && fu
 
 // How a multimeter value reads: resistance and capacitance with each value's own prefix on the 0.22 level
 // (#168), as the meter's screen shows them; everything else, and older firmware, with the range's.
-export const dmmFormatter = (fw: string | undefined, func: DmmFunc | undefined): DmmFormat =>
-  (func === 'RES' || func === 'CAP') && fwHas(fw, 'v022') ? dmmValueText : dmmRangeText;
+export const dmmFormatter = (valueText: boolean, func: DmmFunc | undefined): DmmFormat =>
+  (func === 'RES' || func === 'CAP') && valueText ? dmmValueText : dmmRangeText;
 
 // A reading's unit and decimals: the function's fixed layout, else its active range's.
 export function dmmScale(func: DmmFunc, rangeMax?: number, fahrenheit = false) {
@@ -487,138 +345,4 @@ export function scaleFor(ref: number, base: string) {
   const digits = base === 'F' ? 4 : DIGITS; // capacitance ranges are 4-digit (9.999 nF … 99.99 mF) on both models
   const dp = ONE_DECIMAL.includes(r) ? 1 : Math.max(0, digits - 1 - Math.floor(Math.log10(r / div) + 1e-9));
   return { div, unit: p + base, dp, lsd: div * 10 ** -dp };
-}
-
-// ---- The meter's protocol decoder setup (DEC:*, from FW.v022). Source: OpenOSC src/scpi/decode_settings.cpp
-// (same nodes 0.22.12 … 0.23.18) and docs/SCPI_DESKTOP.md → Protocol decoder setup. Keywords are the short
-// forms the DEC:…? queries answer with; a refused value changes nothing at the meter.
-type Opt = { id: string; label: string };
-export type DecField = { label: string; path: string } & (
-  | { kind: 'choice'; options: readonly Opt[]; def: string }
-  | { kind: 'int' | 'volt' | 'time' | 'pct'; min: number; max: number; def: number }
-);
-const opts = (...ids: string[]): Opt[] => ids.map((id) => ({ id, label: id }));
-const CHANS: Opt[] = [{ id: 'CHAN1', label: 'CH1' }, { id: 'CHAN2', label: 'CH2' }];
-const ORDER: Opt[] = [{ id: 'LSBF', label: 'LSB first' }, { id: 'MSBF', label: 'MSB first' }];
-const IDLE: Opt[] = [{ id: 'NORM', label: 'Idle high' }, { id: 'INV', label: 'Idle low' }];
-const VOLT = (max: number, def: number, min = -max) => ({ kind: 'volt', min, max, def }) as const;
-const BAUD = (def: number) => ({ kind: 'int', min: 50, max: 20_000_000, def }) as const;
-export const DEC_FIELDS = {
-  src: { label: 'Source', path: 'DEC:UART:SOUR', kind: 'choice', options: CHANS, def: 'CHAN1' }, // LIN:SOUR is the same field
-  baud: { label: 'Baud', path: 'DEC:UART:BAUD', ...BAUD(115_200) },
-  bits: { label: 'Data bits', path: 'DEC:UART:BITS', kind: 'choice', options: opts('5', '6', '7', '8', '9'), def: '8' },
-  par: { label: 'Parity', path: 'DEC:UART:PAR', kind: 'choice', options: [{ id: 'NONE', label: 'None' }, { id: 'EVEN', label: 'Even' }, { id: 'ODD', label: 'Odd' }, { id: 'MARK', label: 'Mark' }, { id: 'SPAC', label: 'Space' }], def: 'NONE' },
-  stop: { label: 'Stop bits', path: 'DEC:UART:STOP', kind: 'choice', options: opts('1', '1.5', '2'), def: '1' },
-  order: { label: 'Bit order', path: 'DEC:UART:BITO', kind: 'choice', options: ORDER, def: 'LSBF' },
-  pol: { label: 'Polarity', path: 'DEC:UART:POL', kind: 'choice', options: IDLE, def: 'NORM' },
-  rs232Thr: { label: 'Threshold', path: 'DEC:RS232:THR', ...VOLT(25, 0) },
-  rs485Src: { label: 'Source', path: 'DEC:RS485:SOUR', kind: 'choice', options: [{ id: 'DIFF', label: 'CH1 − CH2' }, { id: 'CHAN1', label: 'RO on CH1' }, { id: 'CHAN2', label: 'RO on CH2' }], def: 'DIFF' },
-  rs485Pol: { label: 'Polarity', path: 'DEC:RS485:POL', kind: 'choice', options: IDLE, def: 'NORM' },
-  rs485Thr: { label: 'Threshold CH1 − CH2', path: 'DEC:RS485:THR', ...VOLT(400, 0) },
-  i2cSda: { label: 'SDA', path: 'DEC:I2C:SDA', kind: 'choice', options: CHANS, def: 'CHAN1' },
-  spiSclk: { label: 'Clock', path: 'DEC:SPI:SCLK', kind: 'choice', options: CHANS, def: 'CHAN2' },
-  spiMode: { label: 'Mode', path: 'DEC:SPI:MODE', kind: 'choice', options: opts('0', '1', '2', '3'), def: '0' },
-  spiBits: { label: 'Bits a word', path: 'DEC:SPI:BITS', kind: 'choice', options: opts(...Array.from({ length: 13 }, (_, i) => String(i + 4))), def: '8' },
-  spiOrder: { label: 'Bit order', path: 'DEC:SPI:BITO', kind: 'choice', options: ORDER, def: 'MSBF' },
-  spiWord: { label: 'Word starts', path: 'DEC:SPI:WORD', kind: 'choice', options: [{ id: 'PAUS', label: 'After a pause' }, { id: 'MAN', label: 'At a point' }], def: 'PAUS' },
-  spiPause: { label: 'Pause', path: 'DEC:SPI:PAUS', kind: 'time', min: 1e-9, max: 0.1, def: 10e-6 },
-  spiPoint: { label: 'First word at point', path: 'DEC:SPI:POIN', kind: 'int', min: 0, max: 2_147_483_647, def: 0 },
-  linBaud: { label: 'Baud', path: 'DEC:LIN:BAUD', ...BAUD(19_200) },
-  linChk: { label: 'Checksum', path: 'DEC:LIN:CHEC', kind: 'choice', options: [{ id: 'CLAS', label: 'Classic' }, { id: 'ENH', label: 'Enhanced' }], def: 'ENH' },
-  canSrc: { label: 'Source', path: 'DEC:CAN:SOUR', kind: 'choice', options: [{ id: 'CHAN1', label: 'RXD on CH1' }, { id: 'CHAN2', label: 'RXD on CH2' }, { id: 'DIFF', label: 'CANH − CANL' }], def: 'CHAN1' },
-  canRate: { label: 'Bit rate', path: 'DEC:CAN:BITR', kind: 'int', min: 5000, max: 1_000_000, def: 500_000 },
-  canSamp: { label: 'Sample point %', path: 'DEC:CAN:SAMP', kind: 'pct', min: 10, max: 90, def: 75 },
-  fdRate: { label: 'FD data rate', path: 'DEC:CAN:FD:BITR', kind: 'int', min: 5000, max: 10_000_000, def: 2_000_000 },
-  fdSamp: { label: 'FD sample point %', path: 'DEC:CAN:FD:SAMP', kind: 'pct', min: 10, max: 90, def: 75 },
-  canThr: { label: 'Threshold CANH − CANL', path: 'DEC:CAN:THR', ...VOLT(400, 0.7) },
-  thr1: { label: 'CH1 threshold', path: 'DEC:THR:CHAN1', ...VOLT(400, 1.65) },
-  thr2: { label: 'CH2 threshold', path: 'DEC:THR:CHAN2', ...VOLT(400, 1.65) },
-  hystMode: { label: 'Hysteresis', path: 'DEC:HYST:MODE', kind: 'choice', options: [{ id: 'AUTO', label: 'Auto' }, { id: 'MAN', label: 'Manual' }], def: 'AUTO' },
-  hyst: { label: 'Hysteresis band', path: 'DEC:HYST', ...VOLT(100, 0.2, 0) },
-  sbusPol: { label: 'Polarity', path: 'DEC:SBUS:POL', kind: 'choice', options: IDLE, def: 'INV' },
-  dshotMode: { label: 'Mode', path: 'DEC:DSHOT:MODE', kind: 'choice', options: [{ id: 'NORM', label: 'Unidirectional' }, { id: 'BID', label: 'Bidirectional' }], def: 'NORM' },
-} as const satisfies Record<string, DecField>;
-export type DecKey = keyof typeof DEC_FIELDS;
-type DecValues = Record<DecKey, string | number>; // a choice's keyword, else the value in V, s, % or baud
-export type DecSetup = { prot: string } & DecValues; // prot: DEC:PROT? (the protocol while on, else OFF)
-export const DEC_DEFAULTS = Object.fromEntries(Object.entries(DEC_FIELDS).map(([k, f]) => [k, f.def])) as DecValues;
-
-// `lines`: the single-ended inputs it decodes, whose thresholds (DEC:THR:CHANn) apply: its source, both
-// channels, or a source that may be differential (CH1 − CH2 uses the protocol's own threshold). RS-232 has its own.
-// `newer`: a label from a later firmware level on (IR gained RC-5/RC-6).
-type DecProtocol = { id: string; label: string; fw: 'v022' | 'v023' | 'rcDec'; newer?: ['rcDec', string]; lines: 'src' | 'both' | 'rs485' | 'can' | 'none'; fields: readonly DecKey[]; labels?: Partial<Record<DecKey, string>> };
-const SERIAL: DecKey[] = ['baud', 'bits', 'par', 'stop', 'order'];
-const RS485: DecKey[] = ['rs485Src', 'rs485Pol', 'rs485Thr'];
-// ponytail: LIN's per-ID frame length (DEC:LIN:LENG, 64 IDs, default unknown) is left to the meter's menu.
-export const DEC_PROTOCOLS: readonly DecProtocol[] = [
-  { id: 'UART', label: 'UART', fw: 'v022', lines: 'src', fields: ['src', ...SERIAL, 'pol'] },
-  { id: 'I2C', label: 'I²C', fw: 'v022', lines: 'both', fields: ['i2cSda'] },
-  { id: 'SPI', label: 'SPI', fw: 'v022', lines: 'both', fields: ['spiSclk', 'spiMode', 'spiBits', 'spiOrder', 'spiWord', 'spiPause', 'spiPoint'] },
-  { id: 'LIN', label: 'LIN', fw: 'v022', lines: 'src', fields: ['src', 'linBaud', 'linChk'] },
-  { id: 'CAN', label: 'CAN / CAN FD', fw: 'v022', lines: 'can', fields: ['canSrc', 'canRate', 'canSamp', 'fdRate', 'fdSamp', 'canThr'] }, // CANFD is an alias: never sent
-  { id: 'RS232', label: 'RS-232', fw: 'v022', lines: 'none', fields: ['src', ...SERIAL, 'rs232Thr'] },
-  { id: 'RS485', label: 'RS-485 / 422', fw: 'v022', lines: 'rs485', fields: [...RS485, ...SERIAL] },
-  { id: 'DMX512', label: 'DMX512', fw: 'v022', lines: 'rs485', fields: RS485 },
-  { id: 'ONEWIRE', label: '1-Wire', fw: 'v023', lines: 'src', fields: ['src'] },
-  { id: 'MODBUS', label: 'Modbus RTU', fw: 'v023', lines: 'rs485', fields: [...RS485, 'baud', 'par', 'stop'] },
-  { id: 'WS2812', label: 'WS2812', fw: 'v023', lines: 'src', fields: ['src'] },
-  { id: 'IR', label: 'IR (NEC)', fw: 'v023', newer: ['rcDec', 'IR (NEC, RC-5, RC-6)'], lines: 'src', fields: ['src'] },
-  { id: 'MDIO', label: 'MDIO', fw: 'v023', lines: 'both', fields: ['src'], labels: { src: 'MDC' } },
-  // Framing fixed by the firmware: MAVLink 8N1 at UART's baud, CRSF 420 kbaud 8N1, SBUS 100 kbaud 8E2; DShot finds its rate.
-  { id: 'MAVLINK', label: 'MAVLink', fw: 'rcDec', lines: 'src', fields: ['src', 'baud', 'pol'] },
-  { id: 'SBUS', label: 'SBUS', fw: 'rcDec', lines: 'src', fields: ['src', 'sbusPol'] },
-  { id: 'CRSF', label: 'CRSF', fw: 'rcDec', lines: 'src', fields: ['src', 'pol'] },
-  { id: 'DSHOT', label: 'DShot', fw: 'rcDec', lines: 'src', fields: ['src', 'dshotMode'] },
-];
-export const decProtocols = (fw: string | undefined) =>
-  DEC_PROTOCOLS.filter((p) => fwHas(fw, p.fw)).map((p) => (p.newer && fwHas(fw, p.newer[0]) ? { ...p, label: p.newer[1] } : p));
-// One input (ZT702S): protocols on both lines and sources other than CH1 are refused (-221).
-export const decOptions = (f: DecField & { kind: 'choice' }, model: Model): (Opt & { disabled?: boolean; title?: string })[] =>
-  oneInput(model) && /:(SOUR|SDA|SCLK)$/.test(f.path)
-    ? f.options.map((o) => (o.id === 'CHAN1' ? o : { ...o, disabled: true, title: ONE_INPUT }))
-    : [...f.options];
-export const decProtocol = (id: string) => DEC_PROTOCOLS.find((p) => p.id === id);
-
-export const decReadFields = (p: DecProtocol): DecKey[] => [...p.fields, 'thr1', 'thr2', 'hystMode', 'hyst'];
-
-// The settings in force for this protocol and these values, in form order (a field another one switches
-// off, such as SPI's pause in point mode, is left out).
-export function decFields(prot: string, v: DecValues): DecKey[] {
-  const p = decProtocol(prot);
-  if (!p) return [];
-  const chan = (src: string | number) => (src === 'CHAN1' ? ['thr1' as const] : src === 'CHAN2' ? ['thr2' as const] : []);
-  const lines = { src: chan(v.src), both: ['thr1', 'thr2'] as const, rs485: chan(v.rs485Src), can: chan(v.canSrc), none: [] }[p.lines];
-  const off: Partial<Record<DecKey, boolean>> = {
-    rs485Thr: v.rs485Src !== 'DIFF', canThr: v.canSrc !== 'DIFF', spiPause: v.spiWord !== 'PAUS', spiPoint: v.spiWord !== 'MAN',
-  };
-  return [...p.fields.filter((k) => !off[k]), ...lines, 'hystMode', ...(v.hystMode === 'MAN' ? ['hyst' as const] : [])];
-}
-
-const DEC_STEP = { int: 1, volt: 1e-3, time: 1e-9, pct: 0.1 };
-const DEC_UNIT = { int: '', volt: ' V', time: ' s', pct: ' %' };
-// Why the meter would refuse this value (-222 range/step, -221 the CAN FD rate below the nominal), else null.
-export function decRefusal(k: DecKey, v: number, cur: DecValues): string | null {
-  const f: DecField = DEC_FIELDS[k];
-  if (f.kind === 'choice') return null;
-  if (!Number.isFinite(v) || v < f.min || v > f.max) return `${f.label}: ${f.min}${DEC_UNIT[f.kind]} to ${f.max}${DEC_UNIT[f.kind]}`;
-  const steps = v / DEC_STEP[f.kind];
-  if (Math.abs(steps - Math.round(steps)) > 1e-6 * Math.max(1, Math.abs(steps))) return `${f.label}: in steps of ${DEC_STEP[f.kind]}${DEC_UNIT[f.kind]}`;
-  if (k === 'fdRate' && v < +cur.canRate) return `The FD data rate can't be below the bit rate (${cur.canRate})`;
-  if (k === 'canRate' && v > +cur.fdRate) return `The bit rate can't be above the FD data rate (${cur.fdRate}): raise that first`;
-  return null;
-}
-
-// The SCPI argument: a keyword as is, numbers on the field's step (time in ns, an exact integer).
-export function decArg(k: DecKey, v: string | number): string {
-  const f: DecField = DEC_FIELDS[k];
-  if (f.kind === 'choice') return String(v);
-  return f.kind === 'time' ? `${Math.round(+v * 1e9)}NS` : f.kind === 'int' ? String(Math.round(+v)) : (+v).toFixed(f.kind === 'volt' ? 3 : 1);
-}
-
-// A DEC:…? reply as the field's value; undefined when it isn't one (NAN, an unknown keyword).
-export function decValue(k: DecKey, reply: string): string | number | undefined {
-  const f: DecField = DEC_FIELDS[k];
-  if (f.kind === 'choice') return f.options.find((o) => o.id === reply.trim().toUpperCase())?.id;
-  const v = parseFloat(reply);
-  return Number.isFinite(v) ? v : undefined;
 }

@@ -3,9 +3,10 @@
 // screen's 10 × 8 divisions (256 rows ≈ the ADC's ~214 levels on screen: finer rows only stripe between codes).
 // A finite setting halves the weights every half of it, as the meter, so a trace seen once is gone at the
 // setting; Infinite never fades. Memory is the grids alone, whatever the session length.
-import { vdiv, type Model } from './device';
-import { eachColumn, eachJoinedPoint, joins, timeWindow, type Frame, type Interp } from './dsp';
+import { vdiv } from './device';
+import { eachColumn, eachJoinedPoint, joins, shownAs, timeWindow, type Frame, type Interp } from './frame';
 import type { State } from './store';
+import { clamp } from './format';
 
 export const PERSIST_COLS = 1024;
 export const PERSIST_ROWS = 256;
@@ -37,14 +38,14 @@ export function clearPersistence(p: Persistence) {
 
 // One record's frames (one per shown channel), drawn on the screen as `s` places them. `dtMs`: running time since
 // the previous record (the caller pauses it while stopped); `settingMs`: the persistence, Infinity for Infinite.
-export function addRecord(p: Persistence, frames: Frame[], s: State['scope'], model: Model, interp: Interp, dtMs: number, settingMs: number) {
+export function addRecord(p: Persistence, frames: Frame[], s: State['scope'], interp: Interp, dtMs: number, settingMs: number, rollTb: number) {
   if (!frames.length) return;
-  const { t0, span } = timeWindow(s, frames[0], null, model);
+  const { t0, span } = timeWindow(s, frames[0], null, rollTb);
   const factor = 0.5 ** (fadedMs(p, dtMs, settingMs) / (settingMs / 2));
   for (const f of frames) {
     const c = f.ch, grid = p.grids[c];
     if (factor < 1) p.max[c] = fade(grid, factor);
-    traceSpans(f, t0, span, s.ch[c], interp);
+    traceSpans(shownAs(f, s.reduction), t0, span, s.ch[c], interp);
     p.max[c] = Math.max(p.max[c], splat(grid));
   }
   p.records++;
@@ -151,6 +152,6 @@ function alphaTable(top: number) {
   for (let k = 1; k < alphaOf.length; k++) {
     weightBits[0] = (k << 19) | (1 << 18); // the middle of the bucket
     const t = top > 0 ? (Math.log2(weightAt[0]) + 1) / top : 1; // peak under one level: all shown at it, as the meter (level >= peak → full)
-    alphaOf[k] = Math.round(FLOOR_ALPHA + (255 - FLOOR_ALPHA) * Math.min(1, Math.max(0, t)));
+    alphaOf[k] = Math.round(FLOOR_ALPHA + (255 - FLOOR_ALPHA) * clamp(t, 0, 1));
   }
 }

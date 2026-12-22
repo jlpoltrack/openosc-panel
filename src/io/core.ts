@@ -1,13 +1,14 @@
 // Shared I/O plumbing: the one Link, command batches with error check, device → store
 // without echo, and loop control. Instrument modules build on this; index.ts wires them up.
-import { MODELS, type Profile } from '../device';
+import type { Profile } from '../device';
+import { t } from '../i18n';
+import { NOTES, tone, type Alert } from '../tone';
 import { headOf, Link, type Line } from '../link';
-import { useDev, type State } from '../store';
+import { set, useDev, type State } from '../store';
 
 export const link = new Link();
 export const get = useDev.getState;
-export const set = (p: Partial<State>) => useDev.setState(p);
-export const board = () => MODELS[get().model]; // the connected board's limits and steps
+export { set };
 export const now = () => performance.now();
 export const num = (s: string) => parseFloat(s);
 export const on = (s: string) => s === '1' || s.toUpperCase() === 'ON';
@@ -36,18 +37,26 @@ export function fail(msg: string) {
 const isGen = (c: Line) => /^(SOUR|OUTP)/i.test(headOf(c)) && !headOf(c).includes('?');
 const ctlMs = () => (link.kind === 'usb' ? 3000 : 6000);
 export async function ctl(cmds: Line[], timeout = ctlMs(), quiet = false): Promise<string | null> {
-  if (link.closed) return 'not connected';
+  if (link.closed) return t('not connected');
   if (cmds.some(isGen)) timeout = Math.max(timeout, 8000);
-  const opc = get().model === 'ZT706S';
+  const opc = !!get().caps.gen?.ack;
   try {
     const out = await link.texts(['*CLS', ...cmds.flatMap((c) => (opc && isGen(c) ? [c, '*OPC?'] : [c])), 'SYST:ERR?'], timeout);
     const err = out.at(-1)!;
-    if (!err.startsWith('0,')) { if (!quiet) fail(`${cmds.map(headOf).join('; ')} → ${err}`); return err; }
+    if (!err.startsWith('0,')) { if (!quiet) fail(t('{cmds} → {err}', { cmds: cmds.map(headOf).join('; '), err })); return err; }
     return null;
   } catch (e) {
-    if (!link.closed && !quiet) fail(`${cmds.map(headOf).join('; ')} failed: ${errText(e)}`);
-    return errText(e) || 'failed';
+    if (!link.closed && !quiet) fail(t('{cmds} failed: {error}', { cmds: cmds.map(headOf).join('; '), error: errText(e) }));
+    return errText(e) || t('failed');
   }
+}
+
+// An alert in the browser and on the meter's Wireless Module buzzer. Not awaited, never reported: a meter
+// without the module answers -221, older firmware gets nothing (bve OpenOSC docs/SCPI_DESKTOP.md).
+export function alert(kind: Alert) {
+  tone(kind);
+  if (link.closed || !get().caps.buzzer) return;
+  void ctl([`SYST:WIRE:BUZZ ${NOTES[kind].flat().join(',')}`], undefined, true);
 }
 
 // ---- sync bookkeeping (the store subscription that sends edits lives in index.ts)
@@ -77,7 +86,7 @@ export const current = (id: number) => id === loopId;
 
 export function runLoop(name: string, body: (id: number) => Promise<void>) {
   const id = ++loopId;
-  loopP = body(id).catch((e) => { if (!link.closed) fail(`${name} loop stopped: ${errText(e)}`); });
+  loopP = body(id).catch((e) => { if (!link.closed) fail(t('{name} loop stopped: {error}', { name, error: errText(e) })); });
 }
 
 // Ends the running loop and waits for its `finally` (the scope releases its held frame).
@@ -95,3 +104,6 @@ export function download(name: string, blob: Blob) {
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
+
+// Every CSV export: `<stem>-<ms since 1970>.csv`.
+export const downloadCsv = (stem: string, parts: BlobPart[]) => download(`${stem}-${Date.now()}.csv`, new Blob(parts, { type: 'text/csv' }));

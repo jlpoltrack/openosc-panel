@@ -2,20 +2,16 @@
 // ON/OFF and coupling, the Horizontal and Trigger folds, and the keys. Same `scope` slice in both.
 import { clsx } from 'clsx';
 import { ChevronRight, Play, Square, StepForward } from 'lucide-react';
-import { useEffect, useRef } from 'react';
-import { MODELS, ONE_INPUT, oneInput, stepPos, stepTo, tdiv, xyTbMax } from '../device';
+import { useEffect, useEffectEvent, useRef } from 'react';
+import { ch2Off, deviceOf, stepAt, stepBy, timebaseSteps, useDevice, vdivSteps } from './screens';
 import { fmtTime } from '../format';
 import * as io from '../io';
-import { useDev, type Channel, type ScopeFold } from '../store';
+import { patchCh, useDev, type ScopeFold } from '../store';
 import { Btn, CH_COLOR, Seg, Slider, Stepper, typingIn } from '../ui';
 import { TriggerBody, trigText } from './ScopeTrigger';
+import { N_, t } from '../i18n';
 
 const setScope = (p: Partial<ReturnType<typeof useDev.getState>['scope']>) => useDev.getState().patch('scope', p);
-function setCh(i: 0 | 1, p: Partial<Channel>) {
-  const ch = [...useDev.getState().scope.ch] as [Channel, Channel];
-  ch[i] = { ...ch[i], ...p };
-  setScope({ ch });
-}
 
 const STAT_CLASS: Record<string, string> = {
   TD: 'border-success/40 text-success', RUN: 'border-success/40 text-success', AUTO: 'border-amber/40 text-amber', WAIT: 'border-amber/40 text-amber', STOP: 'border-danger/40 text-danger',
@@ -28,11 +24,11 @@ export function CaptureButtons({ children }: { children?: React.ReactNode }) {
   const stopped = stat === 'STOP';
   return (
     <>
-      <Btn tone={stopped ? 'danger' : 'success'} active className="w-24 @max-[46rem]/bar:w-auto" title="Run / Stop (Space)" onClick={() => void (stopped ? io.scopeRun() : io.scopeStop())}>
+      <Btn tone={stopped ? 'danger' : 'success'} active className="w-24 @max-[46rem]/bar:w-auto" title={t("Run / Stop (Space)")} onClick={() => void (stopped ? io.scopeRun() : io.scopeStop())}>
         {stopped ? <Square size={12} /> : <Play size={12} />}
-        <span className="@max-[46rem]/bar:sr-only">{stopped ? 'Stopped' : 'Running'}</span>
+        <span className="@max-[46rem]/bar:sr-only">{stopped ? t('Stopped') : t('Running')}</span>
       </Btn>
-      <Btn onClick={() => void io.scopeSingle()} active={single} title="Single (S)"><StepForward size={13} /> <span className="@max-6xl/bar:sr-only">Single</span></Btn>
+      <Btn onClick={() => void io.scopeSingle()} active={single} title={t("Single (S)")}><StepForward size={13} /> <span className="@max-6xl/bar:sr-only">{t('Single')}</span></Btn>
       {children}
       <span className={clsx('rounded border px-2 py-0.5 font-mono text-xs font-semibold', statClass(stat))}>{stat}</span>
     </>
@@ -73,18 +69,18 @@ export function useFold(id: ScopeFold) {
 export function ChannelSwitch({ i }: { i: 0 | 1 }) {
   const c = useDev((st) => st.scope.ch[i]);
   const last = useDev((st) => st.scope.ch[i].on && !st.scope.ch[1 - i].on);
-  const none = useDev((st) => i === 1 && oneInput(st.model));
+  const none = useDev((st) => (i === 1 ? ch2Off(deviceOf(st)) : undefined));
   return (
     <button
-      onClick={() => setCh(i, { on: !c.on })}
-      disabled={last || none}
-      aria-label={`Switch CH${i + 1} ${c.on ? 'off' : 'on'}`}
+      onClick={() => patchCh(i, { on: !c.on })}
+      disabled={last || !!none}
+      aria-label={c.on ? t('Switch CH{n} off', { n: i + 1 }) : t('Switch CH{n} on', { n: i + 1 })}
       aria-pressed={c.on}
-      title={none ? ONE_INPUT : last ? 'The last enabled channel cannot be switched off' : c.on ? 'Switch off' : 'Switch on'}
+      title={none ?? (last ? t('The last enabled channel cannot be switched off') : c.on ? t('Switch off') : t('Switch on'))}
       className="flex shrink-0 items-center disabled:cursor-not-allowed"
     >
       <span className={clsx('flex h-5 w-9 items-center justify-center rounded font-mono text-[11px] font-bold', c.on ? 'text-on-channel' : 'text-on-border')} style={{ background: c.on ? CH_COLOR[i] : 'var(--color-border)' }}>
-        {c.on ? 'ON' : 'OFF'}
+        {c.on ? t('ON') : t('OFF')}
       </span>
     </button>
   );
@@ -92,73 +88,73 @@ export function ChannelSwitch({ i }: { i: 0 | 1 }) {
 
 export function Coupling({ i }: { i: 0 | 1 }) {
   const c = useDev((st) => st.scope.ch[i]);
-  return <Seg size="xs" value={c.coup} options={[{ id: 'DC', label: 'DC', disabled: !c.on }, { id: 'AC', label: 'AC', disabled: !c.on }]} onChange={(coup) => setCh(i, { coup })} />;
+  return <Seg size="xs" value={c.coup} options={[{ id: 'DC', label: 'DC', disabled: !c.on }, { id: 'AC', label: 'AC', disabled: !c.on }]} onChange={(coup) => patchCh(i, { coup })} />;
 }
 
 export function HorizontalFold() {
   const s = useDev((st) => st.scope);
-  const xy = useDev((st) => st.xy), model = useDev((st) => st.model);
-  const list = MODELS[model].timebases, tb = tdiv(s, model), at = stepPos(list, s.tb, s.tbFine), count = xy ? xyTbMax(model) + 1 : list.length;
+  const xy = useDev((st) => st.xy), dev = useDevice();
+  const tb = s.tb, steps = timebaseSteps(dev, xy);
   return (
-    <Fold title="Horizontal" summary={`${fmtTime(tb)}/div · ${fmtTime(s.hoff)}`} {...useFold('hor')}>
+    <Fold title={t('Horizontal')} summary={`${fmtTime(tb)}/div · ${fmtTime(s.hoff)}`} {...useFold('hor')}>
       <div className="space-y-3">
-        <Stepper label="Time/div" value={at} count={count} display={fmtTime(tb)} onChange={(k) => setScope({ tb: stepTo(at, k, count), tbFine: undefined })} />
-        <Slider label="Offset" value={s.hoff / tb} min={-5} max={5} step={0.1} show={fmtTime(s.hoff)} onChange={(d) => setScope({ hoff: d * tb })} />
+        <Stepper label={t('Time/div')} value={stepAt(steps, tb)} count={steps.length} display={fmtTime(tb)} onChange={(k) => setScope({ tb: steps[stepBy(steps, stepAt(steps, tb), k - stepAt(steps, tb))] })} />
+        <Slider label={t('Offset')} value={s.hoff / tb} min={-5} max={5} step={0.1} show={fmtTime(s.hoff)} onChange={(d) => setScope({ hoff: d * tb })} />
       </div>
     </Fold>
   );
 }
 
-const SWEEP_LABEL = { AUTO: 'Auto', NORM: 'Normal', SING: 'Single' };
+const SWEEP_LABEL = { AUTO: N_('Auto'), NORM: N_('Normal'), SING: N_('Single') };
 
 export function TriggerFold({ say }: { say: (m: string) => void }) {
   const s = useDev((st) => st.scope);
-  const one = oneInput(useDev((st) => st.model));
+  const ch2 = ch2Off(useDevice());
   return (
-    <Fold title="Trigger" summary={`${trigText(s.trig)} · ${SWEEP_LABEL[s.sweep]}`} {...useFold('trig')}
-      tail={<Seg size="xs" value={s.trig.src} options={[{ id: 1, label: 'CH1', disabled: !s.ch[0].on }, { id: 2, label: 'CH2', disabled: !s.ch[1].on, title: one ? ONE_INPUT : undefined }]} onChange={(src) => setScope({ trig: { ...s.trig, src } })} />}
+    <Fold title={t("Trigger")} summary={`${trigText(s.trig)} · ${t(SWEEP_LABEL[s.sweep])}`} {...useFold('trig')}
+      tail={<Seg size="xs" value={s.trig.src} options={[{ id: 1, label: 'CH1', disabled: !s.ch[0].on }, { id: 2, label: 'CH2', disabled: !s.ch[1].on, title: ch2 }]} onChange={(src) => setScope({ trig: { ...s.trig, src } })} />}
     >
       <TriggerBody s={s} set={setScope} say={say} />
     </Fold>
   );
 }
 
-export const KEYS_HELP = 'Keys: Space Run/Stop · S Single · ←/→ Time/div · ↑/↓ Volts/div · 1/2 pick the channel for ↑/↓ · Esc end the zoom';
-export const CAPTURE_KEYS_HELP = 'Keys: Space Run/Stop · S Single · ←/→ Time/div';
+export const KEYS_HELP = N_('Keys: Space Run/Stop · S Single · ←/→ Time/div · ↑/↓ Volts/div · 1/2 pick the channel for ↑/↓ · Esc end the zoom · stopped: , / . an older / newer frame, Home/End the oldest / held one');
+export const CAPTURE_KEYS_HELP = N_('Keys: Space Run/Stop · S Single · ←/→ Time/div');
 
 // Esc ends a zoom, unless it closes an open menu (Export, Reference) first: one Esc, one thing.
 // Trace only (`channels`): the Decoder has no zoom.
 const zoomKeys = (st: ReturnType<typeof useDev.getState>, channels: boolean) =>
   (channels && io.heldZoom(st) && !document.querySelector(':popover-open') ? { Escape: io.resetZoom } : {});
+// Frame history while it can be stepped. , and . by their place on the keyboard (e.code): e.key is another letter on
+// a non-US layout (Ukrainian б ю).
+const historyKeys = (st: ReturnType<typeof useDev.getState>, channels: boolean) =>
+  (channels && io.historyOn(st) ? { Comma: () => io.stepHistory(1), Period: () => io.stepHistory(-1), Home: () => io.showHistory(Infinity), End: () => io.showHistory(0) } : {});
+const BY_CODE = new Set(['Comma', 'Period']);
+const keyOf = (e: KeyboardEvent) => (BY_CODE.has(e.code) ? e.code : e.key.length === 1 ? e.key.toLowerCase() : e.key);
 
 // Hands on the probes: the keys step the same lists as the sidebar steppers (← → and ↓ ↑ as its ‹ ›).
 // Same guards as the generator's type-to-focus: no modifier key, not typing in a field, no dialog open.
 // `channels`: also ↑/↓ Volts/div and 1/2 (the Trace; the Decoder shows no V/div).
 export function useScopeKeys(say: (m: string) => void, channels: boolean) {
   const sel = useRef<0 | 1>(0);
-  const toast = useRef(say);
-  toast.current = say;
+  const toast = useEffectEvent(say);
   useEffect(() => {
-    const say = (m: string) => toast.current(m);
+    const say = (m: string) => toast(m);
     const onKey = (e: KeyboardEvent) => {
-      const st = useDev.getState();
+      const st = useDev.getState(), dev = deviceOf(st);
       const field = typingIn(e);
       const slider = (e.target as Element).matches('input[type="range"]'); // its own arrow keys
       const dialog = document.querySelector('[role="dialog"]') !== null; // the Measure picker
       if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || field || dialog || st.shot || st.lease || st.link !== 'connected') return;
-      const s = st.scope, i = sel.current, arrow = e.key.startsWith('Arrow'), { timebases, vdivMv } = MODELS[st.model];
+      const s = st.scope, i = sel.current, arrow = e.key.startsWith('Arrow');
       if (arrow && slider) return;
-      const step = (list: number[], k: number, fine: number | undefined, n: number, d: number) => {
-        const at = stepPos(list, k, fine);
-        return stepTo(at, at + d, n);
-      };
       const vdiv = (d: number) => {
-        if (!s.ch[i].on) return say(`CH${i + 1} is off`);
-        const ch = [...s.ch] as [Channel, Channel];
-        ch[i] = { ...ch[i], vdivMv: vdivMv[step(vdivMv, vdivMv.indexOf(ch[i].vdivMv), ch[i].vdivFine, vdivMv.length, d)], vdivFine: undefined };
-        st.patch('scope', { ch });
+        if (!s.ch[i].on) return say(t('CH{n} is off', { n: i + 1 }));
+        const steps = vdivSteps(dev);
+        patchCh(i, { vdivMv: steps[stepBy(steps, stepAt(steps, s.ch[i].vdivMv), d)] });
       };
-      const tb = (d: number) => st.patch('scope', { tb: step(timebases, s.tb, s.tbFine, st.xy ? xyTbMax(st.model) + 1 : timebases.length, d), tbFine: undefined });
+      const tb = (d: number) => { const steps = timebaseSteps(dev, st.xy); st.patch('scope', { tb: steps[stepBy(steps, stepAt(steps, s.tb), d)] }); };
       const once = (f: () => void) => { if (!e.repeat) f(); };
       const act: Record<string, () => void> = {
         ' ': () => once(() => void (st.scopeStatus.stat === 'STOP' ? io.scopeRun() : io.scopeStop())),
@@ -166,12 +162,12 @@ export function useScopeKeys(say: (m: string) => void, channels: boolean) {
         ArrowLeft: () => tb(-1), ArrowRight: () => tb(1),
         ...(channels ? {
           ArrowDown: () => vdiv(-1), ArrowUp: () => vdiv(1),
-          1: () => { sel.current = 0; say('CH1: ↑/↓ step its Volts/div'); },
-          2: () => { if (!oneInput(st.model)) { sel.current = 1; say('CH2: ↑/↓ step its Volts/div'); } },
+          1: () => { sel.current = 0; say(t('CH1: ↑/↓ step its Volts/div')); },
+          2: () => { if (!ch2Off(dev)) { sel.current = 1; say(t('CH2: ↑/↓ step its Volts/div')); } },
         } : {}),
       };
-      Object.assign(act, zoomKeys(st, channels));
-      const run = act[e.key.length === 1 ? e.key.toLowerCase() : e.key];
+      Object.assign(act, zoomKeys(st, channels), historyKeys(st, channels));
+      const run = act[keyOf(e)];
       if (!run) return;
       e.preventDefault(); // no page scroll, and Space doesn't also click the focused button
       run();

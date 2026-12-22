@@ -1,4 +1,7 @@
 // Text in and out: SI formatting of readouts and parsing of typed values. No device facts here.
+import { t } from './i18n';
+
+export const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
 export function fmtTime(s: number): string {
   const a = Math.abs(s);
@@ -7,6 +10,34 @@ export function fmtTime(s: number): string {
   if (a < 1e-3) return `${+(s * 1e6).toPrecision(4)} µs`;
   if (a < 1) return `${+(s * 1e3).toPrecision(4)} ms`;
   return `${+s.toPrecision(4)} s`;
+}
+
+// A stopwatch reading: `m:ss`, `h:mm:ss`, `N d hh:mm:ss`; with `tenths`, `4.2 s` under a minute.
+export function fmtDuration(s: number, tenths = false): string {
+  s = Math.max(0, s); // a PC clock step back
+  if (tenths && s < 59.95) return `${s.toFixed(1)} s`;
+  const n = Math.round(s), d = Math.floor(n / 86400), h = Math.floor(n / 3600) % 24, m = Math.floor(n / 60) % 60, sec = n % 60;
+  const p = (x: number) => String(x).padStart(2, '0');
+  if (d) return `${d} d ${p(h)}:${p(m)}:${p(sec)}`;
+  return h ? `${h}:${p(m)}:${p(sec)}` : `${m}:${p(sec)}`;
+}
+
+// dB levels of an AC voltage, each 20·log10(V / ref): dBm @R is 1 mW into R, so ref = √(R · 1 mW).
+// dB rel's ref is the one the user captured.
+export const DB_TYPES = [
+  { id: 'dBm50', label: 'dBm @50Ω', unit: 'dBm', ref: Math.sqrt(0.05) },
+  { id: 'dBm600', label: 'dBm @600Ω', unit: 'dBm', ref: Math.sqrt(0.6) },
+  { id: 'dBu', label: 'dBu', unit: 'dBu', ref: Math.sqrt(0.6) },
+  { id: 'dBV', label: 'dBV', unit: 'dBV', ref: 1 },
+  { id: 'dBrel', label: 'dB rel', unit: 'dB', ref: null },
+] as const;
+export type DbType = (typeof DB_TYPES)[number]['id'];
+export const DB_IDS = DB_TYPES.map((d) => d.id);
+
+// null for no level: a reading that is not a positive number, or dB rel without a reference.
+export function dbLevel(v: number | null, type: DbType, rel: number | null): number | null {
+  const ref = DB_TYPES.find((d) => d.id === type)!.ref ?? rel;
+  return v !== null && Number.isFinite(v) && v > 0 && ref !== null && ref > 0 ? 20 * Math.log10(v / ref) : null;
 }
 
 export function fmtVolt(v: number): string {
@@ -36,9 +67,9 @@ export function fmtStable(v: number, unit: string, digits: number, prev?: number
   if (!Number.isFinite(v)) return { text: '—', exp: prev ?? 0 };
   const a = Math.abs(v), r = prev === undefined ? NaN : a / 10 ** prev;
   const natural = a ? Math.floor(Math.log10(a) / 3) * 3 : (prev ?? 0);
-  const exp = Math.min(9, Math.max(-12, (r >= 0.95 && r < 1000) || a === 0 ? (prev ?? natural) : natural));
+  const exp = clamp((r >= 0.95 && r < 1000) || a === 0 ? (prev ?? natural) : natural, -12, 9);
   const x = v / 10 ** exp;
-  const dp = x ? Math.min(digits - 1, Math.max(0, digits - 1 - Math.floor(Math.log10(Math.abs(x))))) : digits - 1;
+  const dp = x ? clamp(digits - 1 - Math.floor(Math.log10(Math.abs(x))), 0, digits - 1) : digits - 1;
   const s = x.toFixed(dp);
   if (Math.abs(+s) >= 1000 && exp < 9) return fmtStable(v, unit, digits, exp + 3); // 999.996 rounds to 1000.0
   return { text: `${s} ${SI_PREFIX[(exp + 12) / 3]}${unit}`, exp };
@@ -78,6 +109,13 @@ export const dmmValueText: DmmFormat = (v, sc, extra = 0) => {
 
 // Powers of ten per SI prefix; both micro signs (U+00B5 micro, U+03BC Greek mu) and u.
 const PREFIX_EXP = new Map(Object.entries({ p: -12, n: -9, u: -6, 'µ': -6, 'μ': -6, m: -3, k: 3, K: 3, M: 6, G: 9 }));
+
+// A typed resistance in [lo, hi] Ω (Bode's series R, MATH ÷ R): the value, or the note refusing it.
+export function parseR(text: string, lo: number, hi: number): number | string {
+  const v = parseSI(text, 'Ω'), ohm = (x: number) => fmtStable(x, 'Ω', 1).text;
+  if (v === null) return t('"{text}" is not a resistance: try 100, 4.7k or 1 kΩ.', { text: text.trim() });
+  return v < lo || v > hi ? t('R must be {min} to {max}.', { min: ohm(lo), max: ohm(hi) }) : v;
+}
 
 // Typed number: "50us", "50 µs", "1.2ms", "2e-6", "10 kHz", "-1.5 V". The unit is optional and
 // matched in any case; m is milli and M is mega (case matters only there). Null when it isn't one.

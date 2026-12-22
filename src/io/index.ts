@@ -2,8 +2,11 @@
 // SCPI sync subscription, and system commands. Instruments live in ./dmm ./scope ./gen ./bode,
 // shared plumbing (link, ctl, remote, loop control) in ./core. Timings measured on a real ZT703S
 // are cited inline.
-import { capsField, capsModel, familyOf, fwHas, LINK_LABEL, nextSignal, oneInput, parseSwap, rssiOf, SIGNAL_NONE, modeProfile, PROFILE_OF, RECONNECT_MS, reconnectMs, type LinkKind, type Mode, type Profile } from '../device';
+import { LINK_LABEL, nextSignal, parseSwap, rssiOf, SIGNAL_NONE, PROFILE_OF, RECONNECT_MS, reconnectMs, type LinkKind, type Mode, type Profile } from '../device';
+import { learnCaps, readProfile } from '../caps';
+import { modeOff } from '../caps/derive';
 import { stopDmmLog } from '../dmmlog';
+import { t } from '../i18n';
 import { matches, PORT_FILTERS, sleep, type Transport } from '../link';
 import { blePipe, pickBle, wifiUrl, wsPipe } from '../transports';
 import { useDev, type State } from '../store';
@@ -11,19 +14,21 @@ import { applying, ctl, current, errText, fail, get, type Key, lastSent, link, l
 import { flushDec, leaveDecoder } from './decoder';
 import { dmmLoop, flushDmm } from './dmm';
 import { filesIdle } from './files';
+import { calBegin, calEnd } from './cal';
 import { flushGen, readGen } from './gen';
 import { flushScope, forgetWav, scopeLoop } from './scope';
 
-export { download } from './core';
-export { atLimit, dmmRec, liveReading, liveTrig, logMatches, setDmmFunc, setThermocouple, setTrig, shownFunc, startDmmLog, stopDmmLog } from '../dmmlog';
-export { clearDmmData, exportDmmLog, exportTestCsv } from './dmm';
-export { decDetails, decMatch, exportDecCsv, sbusChannels, ws2812Led } from './decoder';
+export { alert, download, downloadCsv } from './core';
+export { clearDmmData, exportDmmLog, exportTestCsv, setLoop } from './dmm';
+export { exportDecCsv } from './decoder';
 export { discardSaved, restoreSaved } from './saved';
-export { clearPersist, clearRef, exportScope, FFT_MAX, freezeRef, heldZoom, loadRefCsv, resetMeasStats, resetZoom, WIRELESS_FFT_MAX, scopeAuto, scopeData, scopeForce, scopeRun, scopeSingle, scopeStop, screenWindow, setOverviewWidth, zoomScope } from './scope';
+export { clearHistory, clearRef, freezeRef, historyOn, onHistory, loadRefCsv, scopeData, showHistory, shownMarks, shownMeas, stepHistory } from './scopeData';
+export { clearPersist, exportScope, FFT_MAX, resetMeasStats, WIRELESS_FFT_MAX, scopeAuto, scopeForce, scopeRun, scopeSingle, scopeStop, setOverviewWidth } from './scope';
+export { heldZoom, resetZoom, screenWindow, zoomScope } from './scopeZoom';
 export { bodeStop, bodeSweep } from './bode';
-export { readArb, uploadArb } from './gen';
+export { curveTrace, readArb, uploadArb } from './gen';
 export { downloadFile, FOLDERS, listFolder, type DeviceFile, type Folder } from './files';
-export { choicesAt, here, linksAt, onModule } from '../transports';
+export { calCancel, calCheck, calProceed, calSave, startGain, startZero } from './cal';
 
 // ---------------------------------------------------------------- sync: store edits → SCPI
 const timers: Partial<Record<Key, ReturnType<typeof setTimeout>>> = {};
@@ -102,7 +107,7 @@ let session = 0;
 let skipGranted = false;
 // How to open the Wi-Fi / Bluetooth link again without a user gesture (reconnect, a switch that lost it).
 let wireless: (() => Promise<Transport>) | null = null;
-const PROFILE_WAIT_MS = 10_000; // a profile switch: the meter back on USB, or *IDN? naming it over Wi-Fi/BLE
+const PROFILE_WAIT_MS = 10_000; // a profile switch: the meter back on USB, or naming the new profile over Wi-Fi/BLE
 
 // probe: a profile switch keeps the board, so it skips the board probe.
 async function openPort(port: SerialPort, probe = true) {
@@ -119,65 +124,43 @@ async function openWireless(open: () => Promise<Transport>, probe = true) {
 
 async function handshake(probe: boolean) {
   const idn = await link.identify();
-  if (!idn) { await link.close(); throw new Error('No OpenOSC or FreeHDS reply to *IDN?'); }
+  if (!idn) { await link.close(); throw new Error(t('No OpenOSC or FreeHDS reply to *IDN?')); }
   link.onClose = onLinkClosed;
   // par: read again before a switch that needs it (SYST:PAR?), never at connect.
   link.swapped = false;
-  set({ ...(await identity(idn, probe)), via: link.kind, par: false, signal: SIGNAL_NONE, voltWarn: null });
+  set({ ...identity(idn), via: link.kind, par: false, signal: SIGNAL_NONE, voltWarn: null, loopSet: null, loopNames: null });
   if (probe) await probeBoard();
+  set({ profile: (await readProfile(link, get().caps, get().idn?.vendor, idn)) ?? (get().idn?.vendor === 'OpenOSC' ? 'DS1052' : get().profile) });
   await readSwap();
 }
 
 // Swap CH1/CH2 is a display setting of the meter; SCPI keeps the physical inputs, so the link maps them (Link.swapped).
 // Read once per link: a change made on the meter meanwhile shows after the next connect, and never misroutes a command.
 async function readSwap() {
-  const { idn, model } = get();
-  if (fwHas(idn?.fw, 'v023') && !oneInput(model)) link.swapped = parseSwap(await link.q('SYST:SET? "display.swap_channels"').catch(() => ''));
+  if (get().caps.scope.swap) link.swapped = parseSwap(await link.q('SYST:SET? "display.swap_channels"').catch(() => ''));
 }
 
-// OpenOSC names its profile in *IDN?. FreeHDS gives the OpenOSC level it answers in SYST:CAP? OPENOSC, read with
-// the board (`caps`; a profile switch keeps it), and its profile in SYST:MODE?.
-async function identity(idn: string, caps = false) {
-  const [, model, serial, fw] = idn.split(',');
-  if (familyOf(idn) !== 'freehds') return { idn: { model, serial, fw }, profile: (model === 'XDM1041' ? 'XDM1041' : 'DS1052') as Profile };
-  const level = caps || get().idn?.freehds === undefined ? capsField(await link.q('SYST:CAP?').catch(() => ''), 'OPENOSC') : get().idn?.fw;
-  const profile = modeProfile(await link.q('SYST:MODE?').catch(() => '')) ?? get().profile;
-  return { idn: { model, serial, fw: level ?? '', freehds: fw }, profile };
+function identity(idn: string) {
+  const [vendor, model, serial, fw] = idn.split(',');
+  return { idn: { vendor, model, serial, fw } };
 }
 
-// *IDN? names only the emulated instrument. SOUR:VOLT (module amplitude) exists on the ZT706S
-// only: it answers a number and no error, the ZT703S NAN and -241 "Hardware missing". Generator commands
-// work in both profiles. Both replies must agree: one reply left over from the module's previous client
-// shifts them, and a NAN read as the error made a ZT703S a ZT706S (Bode offered 10 MHz). Otherwise
-// resync and ask again; never clear, the ZT703S, whose limits are the lower ones. On the 0.23 level
-// SYST:CAP? names the board; a reply without a known MODEL (a leftover one too) falls back to the probe.
 async function probeBoard() {
-  if (get().idn?.freehds !== undefined) return set({ model: 'HDS25S' }); // FreeHDS: the HDS25S's board, also as HDS242/252/272
-  if (fwHas(get().idn?.fw, 'v023')) {
-    const model = capsModel(await link.q('SYST:CAP?').catch(() => ''));
-    if (model) return set({ model });
-  }
-  for (let i = 0; i < 3; i++) {
-    const [volt, err] = await link.texts(['*CLS', 'SOUR:VOLT?', 'SYST:ERR?']).catch(() => ['', '']);
-    const amplitude = Number.isFinite(parseFloat(volt));
-    if (amplitude ? err.startsWith('0,') : err.startsWith('-241')) return set({ model: amplitude ? 'ZT706S' : 'ZT703S' });
-    await link.identify(3).catch(() => null);
-  }
-  set({ model: 'ZT703S' });
+  set({ caps: await learnCaps(link, get().idn) });
 }
 
-// Below FW.min or an unreadable version: the user decides before anything polls the meter.
+// The adapter asks (caps.firmwareAsk: too old or unreadable): the user decides before anything polls the meter.
 let fwAnswer: ((ok: boolean) => void) | null = null;
-function askFw(fw: string | undefined): Promise<boolean> {
-  if (fwHas(fw, 'min')) return Promise.resolve(true);
-  set({ fwWarn: fw ?? '' });
+function askFw(): Promise<boolean> {
+  if (!get().caps.firmwareAsk) return Promise.resolve(true);
+  set({ fwWarn: true });
   return new Promise((resolve) => { fwAnswer = resolve; });
 }
 
 export function answerFw(ok: boolean) {
   const resolve = fwAnswer;
   fwAnswer = null;
-  set({ fwWarn: null });
+  set({ fwWarn: false });
   resolve?.(ok);
 }
 
@@ -187,7 +170,7 @@ function onLinkClosed() {
   if (!expectClose && get().link === 'connected') return void reconnect();
   void stopLoop();
   set({ link: 'disconnected' });
-  if (!expectClose) fail('Device disconnected (cable, hub or reboot).');
+  if (!expectClose) fail(t('Device disconnected (cable, hub or reboot).'));
   expectClose = false;
 }
 
@@ -199,7 +182,7 @@ async function pickPort() {
     try { await openPort(granted); return; } catch (e) {
       if (navigator.userActivation && !navigator.userActivation.isActive) {
         skipGranted = true;
-        throw new Error(`the remembered port did not answer (${errText(e)}). Click Connect again to pick a port`, { cause: e });
+        throw new Error(t('the remembered port did not answer ({error}). Click Connect again to pick a port', { error: errText(e) }), { cause: e });
       }
     }
   }
@@ -207,7 +190,7 @@ async function pickPort() {
 }
 
 export async function connect(kind: LinkKind = 'usb') {
-  if (kind === 'usb' && !navigator.serial) return fail('Web Serial is not available in this browser. Use Chrome, Edge or Firefox 151+.');
+  if (kind === 'usb' && !navigator.serial) return fail(t('Web Serial is not available in this browser. Use Chrome, Edge or Firefox 151+.'));
   set({ link: 'connecting', error: null });
   wireless = null;
   try {
@@ -217,14 +200,14 @@ export async function connect(kind: LinkKind = 'usb') {
       await openWireless(wireless);
     }
     skipGranted = false;
-    if (!(await askFw(get().idn?.fw))) return await closeUnused();
+    if (!(await askFw())) return await closeUnused();
     await afterOpen();
   } catch (e) {
     set({ link: 'disconnected' });
     const m = errText(e);
     if (/No port selected|cancelled the requestDevice/i.test(m)) return; // the user closed the browser's chooser
-    if (kind !== 'usb' || skipGranted) return fail(`Connect failed: ${m}.`);
-    fail(`Connect failed: ${m}. On Linux add yourself to the dialout group; check Settings → Files & USB on the device.`);
+    if (kind !== 'usb' || skipGranted) return fail(t('Connect failed: {error}.', { error: m }));
+    fail(t('Connect failed: {error}. On Linux add yourself to the dialout group; check Settings → Files & USB on the device.', { error: m }));
   }
 }
 
@@ -244,11 +227,12 @@ async function afterOpen() {
   const remoteOn = on(await link.q('SYST:REM?').catch(() => '0'));
   const { profile, mode } = get();
   const fits = PROFILE_OF[mode] === null || PROFILE_OF[mode] === profile;
-  set({ remote: remoteOn, link: 'connected', mode: fits ? mode : profile === 'XDM1041' ? 'dmm' : 'scope' });
+  const next = fits ? mode : profile === 'XDM1041' ? 'dmm' : 'scope';
+  set({ remote: remoteOn, link: 'connected', mode: modeOff(get().caps, next) ? 'scope' : next });
   // After the loop's first batch, where the scope holds a frame: its 9 queries took 4 ms there, ~380 ms
   // before it (ZT703S, 0.21.19). The view shows the defaults meanwhile.
   startLoop();
-  void readGen(true);
+  if (get().caps.gen) void readGen();
   void watchProfile();
 }
 
@@ -266,9 +250,9 @@ async function reconnect() {
     else await reopenWireless(reconnectMs(link.kind), true, gone, same);
     if (gone()) return await link.close();
     // A reboot may bring other firmware: the same check as connect(), its dialog on the connect screen.
-    if (!fwHas(get().idn?.fw, 'min')) {
+    if (get().caps.firmwareAsk) {
       set({ link: 'connecting' });
-      if (!(await askFw(get().idn?.fw)) || gone()) {
+      if (!(await askFw()) || gone()) {
         await link.close();
         set({ link: 'disconnected' });
         return;
@@ -278,7 +262,7 @@ async function reconnect() {
   } catch {
     if (gone()) return;
     set({ link: 'disconnected' });
-    fail('Device disconnected (cable, hub or reboot).');
+    fail(t('Device disconnected (cable, hub or reboot).'));
   } finally {
     switching = false;
   }
@@ -300,7 +284,7 @@ async function reopen(old: SerialPort | null, ms: number, probe: boolean, gone: 
     skip.add(p);
     await link.close();
   }
-  throw new Error(gone() ? 'disconnected' : 'device did not come back');
+  throw new Error(gone() ? 'disconnected' : t('device did not come back'));
 }
 
 // Wi-Fi / Bluetooth: the same module again, no chooser. A refused or failed open (Wi-Fi: 409 until the module
@@ -317,7 +301,7 @@ async function reopenWireless(ms: number, probe: boolean, gone: () => boolean, f
     await link.close();
     break;
   }
-  throw new Error(gone() ? 'disconnected' : 'device did not come back');
+  throw new Error(gone() ? 'disconnected' : t('device did not come back'));
 }
 
 // A port that has just appeared can refuse to open for a moment: retry it until `ms` has passed.
@@ -348,6 +332,7 @@ const DISCONNECT_WAIT_MS = 1500;
 export async function disconnect() {
   session++;
   wireless = null;
+  if (get().lease === 'cal') await Promise.race([calEnd(), sleep(DISCONNECT_WAIT_MS)]); // cancel a run before the port goes
   const stopped = await Promise.race([stopLoop().then(() => true), sleep(DISCONNECT_WAIT_MS).then(() => false)]);
   if (stopped && (decoderShown() || leaveOwed) && get().link === 'connected') await leave(true);
   expectClose = true;
@@ -364,45 +349,51 @@ async function switchProfile(want: Profile) {
   set({ link: 'switching' });
   const old = link.port;
   try {
-    await link.run([`SYST:MODE ${want === 'DS1052' ? 'SCOPe' : 'DMM'}`]);
+    const line = `SYST:MODE ${want === 'DS1052' ? 'SCOPe' : 'DMM'}`;
+    await link.run([line]);
     if (reenumerates()) {
       // The reply is lost: the port drops ~0.12 s later and the device returns ~0.6 s after.
       for (const end = now() + 5000; !link.closed && now() < end && !gone();) await sleep(10);
       await link.close();
       await reopen(old, PROFILE_WAIT_MS, false, gone);
-    } else await waitProfile(want, gone);
+    } else await waitProfile(want, gone, line);
     if (gone()) return await link.close();
     set({ link: 'connected' });
   } catch (e) {
     if (gone()) return;
     if (!link.closed) await link.close(); // a wireless link is still open
     set({ link: 'disconnected' });
-    fail(`Mode switch failed: ${errText(e)}. Reconnect.`);
+    fail(t('Mode switch failed: {error}. Reconnect.', { error: errText(e) }));
   } finally {
     switching = false;
   }
 }
 
 // Wi-Fi / Bluetooth: the meter's USB re-enumerates but the wireless session stays (upstream esp32c3 README):
-// *IDN? names the new profile once the switch is done (~0.2 s without an answer meanwhile). A link that
+// the device names the new profile once the switch is done (~0.2 s without an answer meanwhile). A link that
 // drops on the way is reopened once.
-// A profile switch re-enumerates USB, except on the ZT702S and HDS25S: one serial session there (the ZT702S port's
+// A profile switch re-enumerates USB, except on the ZT702S and FreeHDS: one serial session there (its port's
 // usb/instrument_usb.hpp profileChanged does nothing), so it switches in place, as over Wi-Fi.
-const reenumerates = () => link.kind === 'usb' && get().model !== 'ZT702S' && get().model !== 'HDS25S';
+const reenumerates = () => link.kind === 'usb' && !get().caps.session.oneSession;
 
-async function waitProfile(want: Profile, gone: () => boolean) {
-  for (const end = now() + PROFILE_WAIT_MS; now() < end && !gone(); await sleep(80)) {
+// 0.23.31 refuses leaving the DMM (-221) while the meter chip restores its function after entering it (bench
+// 2026-12-21: 3 of 10 at 1.5–2.5 s; 100 ms later it goes): `line` is sent again every RESEND_MS until the profile
+// changes. Once switched, a repeat is a no-op (the screen is already that one).
+const RESEND_MS = 500;
+async function waitProfile(want: Profile, gone: () => boolean, line: string) {
+  for (let end = now() + PROFILE_WAIT_MS, resend = now() + RESEND_MS; now() < end && !gone(); await sleep(80)) {
     if (link.closed && link.kind !== 'usb') await reopenWireless(end - now(), false, gone); // USB: a ZT702S unplugged mid-switch fails below
     if (get().profile === want) return;
-    const idn = await link.identify(1), next = idn && (await identity(idn));
-    if (next && next.profile === want) return void set(next);
+    const idn = await link.identify(1);
+    if (idn && (await readProfile(link, get().caps, get().idn?.vendor, idn)) === want) return void set({ ...identity(idn), profile: want });
+    if (idn && now() >= resend) { resend = now() + RESEND_MS; await link.run([line]).catch(() => {}); }
   }
-  if (!gone()) throw new Error('the meter did not switch profile');
+  if (!gone()) throw new Error(t('the meter did not switch profile'));
 }
 
 // Over Wi-Fi / Bluetooth a profile change on the meter's keys (or SYST:PAR OFF from the console) closes nothing,
 // and from 0.22.19 (#301) the session answers the other profile's queries with NAN (-113) at once: no loop
-// notices. So *IDN? is asked every PROFILE_POLL_MS (~10 ms over Wi-Fi) and a new profile followed like a USB
+// notices. So the profile is read every PROFILE_POLL_MS (~10 ms over Wi-Fi) and a new profile followed like a USB
 // re-enumeration. One watch per connection; it idles while a switch, reconnect or lease runs.
 const PROFILE_POLL_MS = 1500, SIGNAL_POLL_MS = 5000;
 let watching = -1;
@@ -414,9 +405,9 @@ async function watchProfile() {
   while (link.opens === mine && !link.closed) {
     await sleep(PROFILE_POLL_MS);
     if (switching || get().link !== 'connected' || get().lease) continue;
-    const idn = await link.q('*IDN?').catch(() => null);
-    if (idn) await followProfile(idn);
-    if (link.kind === 'usb' || now() < signalDue || !fwHas(get().idn?.fw, 'v023') || get().link !== 'connected' || link.opens !== mine) continue;
+    const profile = await readProfile(link, get().caps, get().idn?.vendor);
+    if (profile) await followProfile(profile);
+    if (link.kind === 'usb' || now() < signalDue || !get().caps.signal || get().link !== 'connected' || link.opens !== mine) continue;
     signalDue = now() + SIGNAL_POLL_MS;
     await readSignal();
   }
@@ -431,19 +422,18 @@ async function readSignal() {
   if (get().link === 'connected') set({ signal: nextSignal(get().signal, rssiOf(reply, link.kind), ms) });
 }
 
-async function followProfile(idn: string) {
-  const next = await identity(idn);
-  if (reenumerates() || switching || get().link !== 'connected' || next.profile === get().profile) return;
+async function followProfile(profile: Profile) {
+  if (reenumerates() || switching || get().link !== 'connected' || profile === get().profile) return;
   const mine = session;
   set({ link: 'reconnecting' }); // the overlay; setMode and another follow wait for 'connected'
   await stopLoop();
   if (session !== mine || link.closed) return; // Disconnect, or onLinkClosed has already reported the loss
-  set({ ...next, par: false });
+  set({ profile, par: false });
   await afterOpen();
 }
 
 export async function setMode(m: Mode) {
-  if (get().link === 'switching' || get().link === 'reconnecting' || get().lease) return;
+  if (get().link === 'switching' || get().link === 'reconnecting' || get().lease || modeOff(get().caps, m)) return;
   oweLeave(m);
   set({ mode: m });
   const id = await stopLoop(); // the scope loop releases its held frame on exit
@@ -455,7 +445,7 @@ export async function setMode(m: Mode) {
   // A parallel switch never leaves `connected`, which ends a DMM log on a profile switch: end it here.
   if (get().par && m !== 'dmm' && m !== 'gen') stopDmmLog();
   if (current(id) && get().link === 'connected') {
-    if (m === 'gen') await readGen(true);
+    if (m === 'gen') await readGen();
     startLoop();
   }
 }
@@ -463,7 +453,7 @@ export async function setMode(m: Mode) {
 // SYST:PAR (0.22.10, SCPI only, never set by the panel): the session serves both profiles and SYST:MODE
 // changes only the screen, no re-enumeration. Read just before a switch that would need the other profile.
 async function toProfile(want: Profile) {
-  if (fwHas(get().idn?.fw, 'v022') && want !== get().profile) set({ par: on(await link.q('SYST:PAR?').catch(() => '0')) });
+  if (get().caps.session.par && want !== get().profile) set({ par: on(await link.q('SYST:PAR?').catch(() => '0')) });
   if (get().par) await ctl([`SYST:MODE ${want === 'DS1052' ? 'SCOPe' : 'DMM'}`]);
   else if (want !== get().profile) await switchProfile(want);
 }
@@ -473,9 +463,9 @@ async function toProfile(want: Profile) {
 function startLoop() {
   const { mode, profile, logging, armed, lease } = get();
   if (lease) return; // Files (until closeFiles) or a Bode sweep holds the link
-  if ((mode === 'dmm' || (mode === 'gen' && (logging || armed))) && serves('XDM1041')) runLoop('dmm', dmmLoop);
+  if ((mode === 'dmm' || (mode === 'gen' && (logging || armed))) && serves('XDM1041') && get().caps.dmm) runLoop('dmm', dmmLoop);
   else if (mode === 'scope' && serves('DS1052')) runLoop('scope', scopeLoop);
-  else set({ stats: `${LINK_LABEL[link.kind]} · ${profile} profile · idle` });
+  else set({ stats: t('{link} · {profile} profile · idle', { link: LINK_LABEL[link.kind], profile }) });
 }
 
 // ---------------------------------------------------------------- system
@@ -501,6 +491,26 @@ export async function closeFiles() {
   if (current(id) && get().link === 'connected' && !get().lease) startLoop();
 }
 
+// The Scope calibration dialog (io/cal.ts): holds the link from open to close, so the meter hears nothing but
+// its calibration commands; Remote is off meanwhile (it refuses every start).
+let calOpen: Promise<unknown> = Promise.resolve();
+export async function openCal() {
+  if (get().lease) return;
+  set({ lease: 'cal' }); // mounts the dialog, which waits for calReady()
+  calOpen = stopLoop().then(calBegin);
+  await calOpen;
+}
+export const calReady = () => calOpen;
+
+export async function closeCal() {
+  if (get().lease !== 'cal') return;
+  await calOpen;
+  await calEnd();
+  set({ lease: null });
+  const id = await stopLoop();
+  if (current(id) && get().link === 'connected' && !get().lease) startLoop();
+}
+
 export async function setRemote(v: boolean) {
   if (await ctl([`SYST:REM ${onOff(v)}`])) return;
   const r = await link.q('SYST:REM?').catch(() => null);
@@ -510,10 +520,10 @@ export async function setRemote(v: boolean) {
 export async function screenshot(): Promise<Blob | null> {
   try {
     const [r] = await link.run(['DISP:DATA?'], 10000);
-    if (!r.bin) { fail(`Screenshot: ${r.text}`); return null; }
+    if (!r.bin) { fail(t('Screenshot: {text}', { text: r.text ?? '' })); return null; }
     return new Blob([r.bin as BlobPart], { type: 'image/bmp' });
   } catch (e) {
-    fail(`Screenshot failed: ${errText(e)}`);
+    fail(t('Screenshot failed: {error}', { error: errText(e) }));
     return null;
   }
 }
@@ -529,7 +539,7 @@ export async function consoleSend(cmd: string) {
   try {
     if (cmd.includes('?')) {
       const [r] = await run([cmd], 10000);
-      clog(r.text ?? `<${r.bin!.length}-byte block>`);
+      clog(r.text ?? t('<{n}-byte block>', { n: r.bin!.length }));
     } else {
       const [e] = await run([cmd, 'SYST:ERR?']);
       if (!e.text?.startsWith('0,')) clog(e.text ?? '');

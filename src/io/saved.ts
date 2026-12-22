@@ -2,13 +2,18 @@
 // (an empty recording clears it), so no other code calls in here except Restore and Discard. One tab
 // owns it (Web Lock); a failure only changes `saveState`, the recording in memory never depends on it.
 import { dmmRec, recChanged } from '../dmmlog';
-import type { DmmStats } from '../dsp';
-import { flushPlan, type SavedChunk } from '../recording';
+import type { DmmStats } from '../stats';
+import { flushPlan, type SavedChunk, type Session } from '../recording';
 import { useDev, type SaveOff, type State } from '../store';
+import { t } from '../i18n';
 import { errText, fail, get, set } from './core';
 
 const DB = 'openosc-panel', SCHEMA = 1, FLUSH_MS = 5000, LOCK = 'openosc-panel:dmm-recording';
-type Meta = { schema: number; recorded: NonNullable<State['recorded']>; dstats: DmmStats; length: number; valid: number; last: number };
+// `laps`/`sessions` are optional: copies saved before 0.51.0 lack them (one session of one lap), and SCHEMA stays.
+type Meta = {
+  schema: number; recorded: NonNullable<State['recorded']>; dstats: DmmStats; length: number; valid: number; last: number;
+  laps?: Uint32Array; sessions?: Session[];
+};
 
 let db: IDBDatabase | null = null;
 let mark = { gen: dmmRec.gen, length: 0 }; // what storage holds; length 0 = nothing
@@ -55,7 +60,10 @@ function flush() {
     for (let k = plan.from; k < dmmRec.chunks.length; k++) tx.objectStore('chunks').put(dmmRec.chunk(k), k);
     const { recorded, dstats } = get();
     // `recorded` is set by every recorded value, and a plan with chunks has some.
-    const meta: Meta = { schema: SCHEMA, recorded: recorded!, dstats, length: dmmRec.length, valid: dmmRec.valid, last: dmmRec.last! };
+    const meta: Meta = {
+      schema: SCHEMA, recorded: recorded!, dstats, length: dmmRec.length, valid: dmmRec.valid, last: dmmRec.last!,
+      laps: dmmRec.laps.slice(0, dmmRec.lapN), sessions: dmmRec.sessions,
+    };
     tx.objectStore('meta').put(meta, 'rec');
   }
   const next = { gen: dmmRec.gen, length: plan.from === null ? 0 : dmmRec.length };
@@ -100,14 +108,15 @@ export async function restoreSaved() {
       readMeta(tx),
       request<SavedChunk[]>(tx.objectStore('chunks').getAll()), // key order = chunk order
     ]);
-    if (!m || chunks.reduce((n, c) => n + c.t.length, 0) !== m.length) return fail('The saved recording is incomplete and cannot be restored. Discard it to start a new one.');
+    if (!m || chunks.reduce((n, c) => n + c.t.length, 0) !== m.length) return fail(t('The saved recording is incomplete and cannot be restored. Discard it to start a new one.'));
     dmmRec.load(chunks);
+    dmmRec.restoreLaps(m.laps, m.sessions); // after load: it clears them
     mark = { gen: dmmRec.gen, length: dmmRec.length };
     // A crashed page never stopped logging: without this break a resume would draw across the crash.
     dmmRec.gap(dmmRec.last!);
     set({ ...recChanged(), recorded: m.recorded, dstats: m.dstats, logging: false, savedOffer: null });
   } catch (e) {
-    fail(`Restore failed: ${errText(e)}`);
+    fail(t('Restore failed: {error}', { error: errText(e) }));
   }
 }
 
@@ -120,7 +129,7 @@ export async function discardSaved() {
     mark = { gen: dmmRec.gen, length: 0 };
     set({ savedOffer: null });
   } catch (e) {
-    fail(`Discard failed: ${errText(e)}`);
+    fail(t('Discard failed: {error}', { error: errText(e) }));
   }
 }
 

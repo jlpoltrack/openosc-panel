@@ -1,12 +1,15 @@
 // The whole stopped record under the plot (io.scopeData.overview, WAV:ENV?): each channel's min/max envelope and a
 // box for the part on screen. Drag the box to pan, its edges to resize; a press outside it centres the view there.
-import { useEffect, useRef } from 'react';
-import { fwHas, vdiv } from '../device';
+import { useRef } from 'react';
+import { vdiv } from '../device';
+import { deviceOf, overviewShown } from './screens';
 import * as io from '../io';
-import type { Frame } from '../dsp';
+import type { Frame } from '../frame';
 import { useDev, type Channel } from '../store';
 import { colors } from '../theme';
+import { fitCanvas, useChangedDraw } from '../ui';
 import { useFrameTick } from './ScopeMeas';
+import { t } from '../i18n';
 
 type Box = { start: number; len: number };
 type Drag = { mode: 'pan' | 'lo' | 'hi'; x: number; box: Box };
@@ -19,7 +22,7 @@ function shownBox(): Box | null {
 }
 
 export function ScopeOverview() {
-  const show = useDev((st) => st.scopeStatus.stat === 'STOP' && !st.xy && fwHas(st.idn?.fw, 'desktop'));
+  const show = useDev((st) => st.scopeStatus.stat === 'STOP' && !st.xy && overviewShown(deviceOf(st)));
   const ref = useRef<HTMLCanvasElement>(null), drag = useRef<Drag | null>(null);
   useOverviewDraw(ref, show);
   useFrameTick(); // the strip appears with the first overview
@@ -47,42 +50,29 @@ export function ScopeOverview() {
     <canvas
       ref={ref} onPointerDown={onPointer} onPointerMove={onPointer} onPointerUp={onPointer} onPointerCancel={() => { drag.current = null; }}
       className="block h-12 w-full cursor-pointer touch-pan-y rounded-md border border-border bg-plot"
-      title="The whole record: drag the box to pan, its edges to resize, press elsewhere to jump"
+      title={t("The whole record: drag the box to pan, its edges to resize, press elsewhere to jump")}
     />
   );
 }
 
 // Drawn when the overview, the record, the box, the settings, the theme or the size change.
 function useOverviewDraw(ref: React.RefObject<HTMLCanvasElement | null>, show: boolean) {
-  useEffect(() => {
-    if (!show) return;
-    let raf = 0, last: unknown[] = [];
-    const loop = () => {
-      raf = requestAnimationFrame(loop);
-      const c = ref.current, st = useDev.getState();
-      if (!c) return;
-      io.setOverviewWidth(c.clientWidth);
-      const box = shownBox();
-      const now = [io.scopeData.overview, io.scopeData.record, box?.start, box?.len, st.scope, st.theme, c.clientWidth, c.clientHeight, devicePixelRatio];
-      if (now.every((v, i) => v === last[i])) return;
-      last = now;
-      drawOverview(c, st.scope, box);
-    };
-    raf = requestAnimationFrame(loop);
-    return () => cancelAnimationFrame(raf);
-  }, [ref, show]);
+  useChangedDraw(() => {
+    const c = ref.current, st = useDev.getState();
+    if (!c) return null;
+    io.setOverviewWidth(c.clientWidth);
+    const box = shownBox();
+    return { key: [io.scopeData.overview, io.scopeData.record, box?.start, box?.len, st.scope, st.theme, c.clientWidth, c.clientHeight, devicePixelRatio], draw: () => drawOverview(c, st.scope, box) };
+  }, [ref], show);
 }
 
 function drawOverview(c: HTMLCanvasElement, s: ReturnType<typeof useDev.getState>['scope'], box: Box | null) {
-  const dpr = devicePixelRatio || 1, W = Math.round(c.clientWidth * dpr), H = Math.round(c.clientHeight * dpr);
-  if (c.width !== W || c.height !== H) { c.width = W; c.height = H; }
-  const g = c.getContext('2d')!, col = colors(), o = io.scopeData.overview, rec = io.scopeData.record;
-  g.clearRect(0, 0, W, H);
+  const { g, W, H, dpr } = fitCanvas(c), col = colors(), o = io.scopeData.overview, rec = io.scopeData.record;
   const mine = !!o && !!rec && o.seq === rec.seq;
   if (!mine || !o.frames.length) {
     g.fillStyle = col.muted;
     g.font = `${11 * dpr}px "Geist Variable", sans-serif`;
-    g.fillText(mine ? 'No overview of this record' : 'Reading the whole record…', 8 * dpr, H / 2 + 4 * dpr);
+    g.fillText(mine ? t('No overview of this record') : t('Reading the whole record…'), 8 * dpr, H / 2 + 4 * dpr);
     return;
   }
   for (const f of o.frames) if (s.ch[f.ch].on) envelope(g, W, H, f, s.ch[f.ch], col.ch[f.ch], dpr);
