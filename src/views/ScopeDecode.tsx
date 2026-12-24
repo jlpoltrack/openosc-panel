@@ -66,7 +66,7 @@ function Setup() {
       {!known ? <p className="text-sm text-muted">{t('Reading the decoder…')}</p> : (
         <div className="space-y-3">
           {offAtMeter && prot === 'OFF' && <p role="status" className="text-sm text-amber">{t('The decoder was turned off at the meter. Choose a protocol to decode again.')}</p>}
-          {DEC_GROUPS.map((g) => (
+          {DEC_GROUPS.filter((g) => choices.some((p) => p.group === g.id)).map((g) => (
             <div key={g.id} role="group" aria-label={t(g.label)}>
               <div className="mb-1 text-[11px] text-muted">{t(g.label)}</div>
               <div className="flex flex-wrap gap-1.5">

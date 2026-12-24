@@ -53,7 +53,7 @@ export function TriggerBody({ s, set, say }: { s: Scope; set: SetScope; say: (m:
       </Row>
       {!video && (
         <Row label={pol.label}>
-          <Seg size="xs" value={tg.slope} options={[{ id: 'POS', label: pol.pos }, { id: 'NEG', label: pol.neg }, ...(tg.type === 'EDGE' && dev.scope.slopes.includes('RFAL') ? [{ id: 'RFAL' as const, label: t('↕ Both') }] : [])]} onChange={(slope) => setT({ slope })} />
+          <Seg size="xs" value={tg.slope} options={[{ id: 'POS', label: pol.pos }, { id: 'NEG', label: pol.neg }, ...((tg.type === 'EDGE' || (tg.type === 'RUNT' && dev.scope.bothEdges)) && dev.scope.slopes.includes('RFAL') ? [{ id: 'RFAL' as const, label: t('↕ Both') }] : [])]} onChange={(slope) => setT({ slope })} />
         </Row>
       )}
       <Row label={t('Sweep')}>

@@ -82,7 +82,7 @@ export type Caps = {
     trigTypes: Exclude<TrigType, 'VID'>[];
     coups: Coupling[]; // CHAN<n>:COUP choices
     slopes: Slope[]; // Edge slope choices
-    bothEdges?: string; // TRIG:EDGE:SLOP's word for RFAL where it is another (FreeHDS: EITH)
+    bothEdges?: string; // TRIG:EDGE:SLOP's word for RFAL where it is another (FreeHDS: EITH, for Runt too)
     interleave: boolean;
     interleaveNote: Msg;
     frames: boolean; // WAV:FRAM? both channels from one capture, WAV:POIN:MODE PEAK, WAV:MEAS?, MMEM
