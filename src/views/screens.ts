@@ -2,7 +2,7 @@
 // lists, all from the capability record. Pure, so check-screens can record them for every fixture device.
 import { bodeEta, bodeMaxHz, dmmFormatter, genHalvesScope, SHAPES, TRIG_TYPES, type DmmFunc, type LinkKind, type Mode, type Shape, type Workspace } from '../device';
 import { clamp, fmtHz } from '../format';
-import { decOptions, decProtocols, type DecField } from '../decoder';
+import { decOptions, decProtocols, type DecField, type DecKey } from '../decoder';
 import { N_, t } from '../i18n';
 import { MEAS_MAX, MEAS_PICKS, useDev, type MeasPick, type State } from '../store';
 import { allowOf, msgText, need, NOT_REPORTED, type Caps, type Feature } from '../caps';
@@ -78,7 +78,10 @@ export const measKindOff = (d: Device, ch1Pick: boolean) => (ch1Pick ? undefined
 export const decoderSetup = (d: Device) => !!d.decoder?.setup;
 export const decProtocolChoices = (d: Device) =>
   d.decoder ? decProtocols(d.decoder).map((p) => ({ ...p, off: p.lines === 'both' ? ch2Off(d) : undefined })) : [];
-export const decFieldOptions = (d: Device, f: DecField & { kind: 'choice' }) => decOptions(f, ch2Off(d));
+export const decFieldOptions = (d: Device, f: DecField & { kind: 'choice' }, k: DecKey) => {
+  const without = d.decoder?.lacks?.[k];
+  return decOptions(f, ch2Off(d), without === true ? [] : without);
+};
 export const decoderOffText = (d: Device) => (decoderSetup(d) ? undefined : why(d, 'decoderSetup', N_('The decoder is off at the meter: turn it on there.')));
 
 // Generator

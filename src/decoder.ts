@@ -70,6 +70,7 @@ export const DEC_FIELDS = {
   swdData: { label: N_('Data phase after WAIT/FAULT'), path: 'DEC:SWD:DATA', kind: 'choice', options: [{ id: 'OFF', label: N_('Off') }, { id: 'ON', label: N_('On') }], def: 'OFF' },
 } as const satisfies Record<string, DecField>;
 export type DecKey = keyof typeof DEC_FIELDS;
+export type DecLacks = Partial<Record<DecKey, true | readonly string[]>>; // Caps.decoder.lacks
 type DecValues = Record<DecKey, string | number>; // a choice's keyword, else the value in V, s, % or baud
 export type DecSetup = { prot: string } & DecValues; // prot: DEC:PROT? (the protocol while on, else OFF)
 export const DEC_DEFAULTS = Object.fromEntries(Object.entries(DEC_FIELDS).map(([k, f]) => [k, f.def])) as DecValues;
@@ -122,10 +123,10 @@ export const DEC_PROTOCOLS: readonly DecProtocol[] = [
 export const decProtocols = (d: NonNullable<Caps['decoder']>) =>
   d.setup ? DEC_PROTOCOLS.filter((p) => !d.protocols || d.protocols.includes(p.id)).map((p) => (p.rcLabel && d.irRc ? { ...p, label: p.rcLabel } : p)) : [];
 // One input (`oneInput`: the reason): protocols on both lines and sources other than CH1 are refused (-221).
-export const decOptions = (f: DecField & { kind: 'choice' }, oneInput: string | undefined): (Opt & { disabled?: boolean; title?: string })[] =>
+export const decOptions = (f: DecField & { kind: 'choice' }, oneInput: string | undefined, without: readonly string[] = []): (Opt & { disabled?: boolean; title?: string })[] =>
   oneInput && /:(SOUR|SDA|SCLK)$/.test(f.path)
     ? f.options.map((o) => (o.id === 'CHAN1' ? o : { ...o, disabled: true, title: oneInput }))
-    : [...f.options];
+    : f.options.filter((o) => !without.includes(o.id));
 // `crsfBaud`: the meter has DEC:CRSF:BAUD; without it the field is never shown, sent or queried (an unknown
 // query gets no reply: a timeout and a resync on every settings read).
 export function decProtocol(id: string, crsfBaud = false): DecProtocol | undefined {
@@ -133,11 +134,12 @@ export function decProtocol(id: string, crsfBaud = false): DecProtocol | undefin
   return p && !crsfBaud && p.fields.includes('crsfBaud') ? { ...p, fields: p.fields.filter((k) => k !== 'crsfBaud') } : p;
 }
 
-export const decReadFields = (p: DecProtocol): DecKey[] => [...p.fields, 'thr1', 'thr2', 'hystMode', 'hyst'];
+export const decReadFields = (p: DecProtocol, lacks: DecLacks = {}): DecKey[] =>
+  [...p.fields, 'thr1' as const, 'thr2' as const, 'hystMode' as const, 'hyst' as const].filter((k) => lacks[k] !== true);
 
 // The settings in force for this protocol and these values, in form order (a field another one switches
 // off, such as SPI's pause in point mode, is left out).
-export function decFields(prot: string, v: DecValues, crsfBaud = false): DecKey[] {
+export function decFields(prot: string, v: DecValues, crsfBaud = false, lacks: DecLacks = {}): DecKey[] {
   const p = decProtocol(prot, crsfBaud);
   if (!p) return [];
   const chan = (src: string | number) => (src === 'CHAN1' ? ['thr1' as const] : src === 'CHAN2' ? ['thr2' as const] : []);
@@ -145,7 +147,7 @@ export function decFields(prot: string, v: DecValues, crsfBaud = false): DecKey[
   const off: Partial<Record<DecKey, boolean>> = {
     rs485Thr: v.rs485Src !== 'DIFF', canThr: v.canSrc !== 'DIFF', spiPause: v.spiWord !== 'PAUS', spiPoint: v.spiWord !== 'MAN',
   };
-  return [...p.fields.filter((k) => !off[k]), ...lines, 'hystMode', ...(v.hystMode === 'MAN' ? ['hyst' as const] : [])];
+  return [...p.fields.filter((k) => !off[k]), ...lines, 'hystMode' as const, ...(v.hystMode === 'MAN' ? ['hyst' as const] : [])].filter((k) => lacks[k] !== true);
 }
 
 const DEC_STEP = { int: 1, volt: 1e-3, time: 1e-9, pct: 0.1 };

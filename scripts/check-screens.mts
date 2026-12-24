@@ -5,7 +5,7 @@
 import { assert, passed } from './assert.mts';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { TIMEBASES, TRIG_TYPES, WORKSPACES, type Shape } from '../src/device.ts';
-import { DEC_FIELDS, type DecField } from '../src/decoder.ts';
+import { DEC_FIELDS, type DecField, type DecKey } from '../src/decoder.ts';
 import { MEAS_KEYS } from '../src/meas.ts';
 import { mathBlocker, MEAS_PICKS, useDev, type MeasPick, type State } from '../src/store.ts';
 import * as sc from '../src/views/screens.ts';
@@ -60,7 +60,7 @@ function linesFor(model: string, fw: string, d: sc.Device): string[] {
   add('trigger types', sc.trigTypes(d).map((x) => x.id));
   add('decoder setup', [sc.decoderSetup(d), sc.decoderOffText(d)]);
   add('decoder protocols', sc.decProtocolChoices(d).map((p) => [p.id, p.label, p.off ?? null]));
-  for (const [k, f] of choiceFields) add(`decoder ${k}`, sc.decFieldOptions(d, f).filter((o) => o.disabled).map((o) => [o.id, o.title]));
+  for (const [k, f] of choiceFields) add(`decoder ${k}`, sc.decFieldOptions(d, f, k as DecKey).filter((o) => o.disabled).map((o) => [o.id, o.title]));
   const spec = sc.genSpec(d);
   add('generator', { maxHz: spec.maxHz, minHz: spec.minHz, duty: spec.duty, level: sc.levelPanel(d) });
   for (const s of sc.genShapes(d)) add(`shape ${s.id}`, sc.shapeOff(d, s.id as Shape));

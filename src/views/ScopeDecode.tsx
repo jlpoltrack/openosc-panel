@@ -106,14 +106,14 @@ function Settings() {
   };
   return (
     <div className="grid gap-x-6 gap-y-2 sm:grid-cols-2">
-      {decFields(dec.prot, dec, crsf).map((k) => {
+      {decFields(dec.prot, dec, crsf, dev.decoder?.lacks).map((k) => {
         const f: DecField = DEC_FIELDS[k], label = p?.labels?.[k] ?? f.label;
         return (
           <Row key={k} label={t(label)}>
             {f.kind === 'choice'
               ? f.options.length <= 5
-                ? <Seg size="xs" value={String(dec[k])} options={[...decFieldOptions(dev, f)]} onChange={(v) => set(k, v)} />
-                : <Select label={label} value={String(dec[k])} options={[...decFieldOptions(dev, f)]} onChange={(v) => set(k, v)} />
+                ? <Seg size="xs" value={String(dec[k])} options={[...decFieldOptions(dev, f, k)]} onChange={(v) => set(k, v)} />
+                : <Select label={label} value={String(dec[k])} options={[...decFieldOptions(dev, f, k)]} onChange={(v) => set(k, v)} />
               : <SiField label={label} value={+dec[k]} fmt={fmtOf(f)} onCommit={commit(k, f)}
                   className="w-28 rounded-md border border-border bg-canvas px-2 py-1 text-right font-mono text-xs tabular-nums outline-none focus:border-accent" />}
           </Row>

@@ -1,7 +1,7 @@
 // The meter's protocol decoder: its result and events (all firmware with DEC:*), and from FW.v022 its setup
 // (`dec` slice: protocol and settings, DEC:PROT / DEC:UART:BAUD …). Read only while the Decoder workspace is
 // shown (scopeLoop → readDecoder); leaving it switches the decoder off (leaveDecoder), nothing else runs elsewhere.
-import { DEC_FIELDS, decArg, decFields, decProtocol, decReadFields, decValue, type DecEvent, type DecKey, type Decoder, type DecRes, type DecSetup, type DecTable } from '../decoder';
+import { DEC_FIELDS, decArg, decFields, decProtocol, decReadFields, decValue, type DecEvent, type DecKey, type DecLacks, type Decoder, type DecRes, type DecSetup, type DecTable } from '../decoder';
 import { t } from '../i18n';
 import { headOf } from '../link';
 import { ctl, downloadCsv, fail, get, link, localAt, now, on, remote, set } from './core';
@@ -17,9 +17,9 @@ const crsfBaud = () => !!get().caps.decoder?.crsfBaud;
 
 // The edit order the meter needs: the protocol first (it switches the decoder on or off), then the
 // settings in force for it. Nothing for settings of another protocol.
-export function decDiff(a: DecSetup, b: DecSetup, crsf = false): string[] {
+export function decDiff(a: DecSetup, b: DecSetup, crsf = false, lacks?: DecLacks): string[] {
   const out = a.prot !== b.prot ? [`DEC:PROT ${b.prot}`] : [];
-  for (const k of decFields(b.prot, b, crsf)) if (a[k] !== b[k]) out.push(`${DEC_PATH(k)} ${decArg(k, b[k])}`);
+  for (const k of decFields(b.prot, b, crsf, lacks)) if (a[k] !== b[k]) out.push(`${DEC_PATH(k)} ${decArg(k, b[k])}`);
   return out;
 }
 const DEC_PATH = (k: DecKey) => DEC_FIELDS[k].path;
@@ -29,7 +29,7 @@ const DEC_PATH = (k: DecKey) => DEC_FIELDS[k].path;
 // A clicked protocol the meter still doesn't run after the refusal is one its firmware lacks (-224): named, not
 // remembered, so the next click asks again. Judged on the read-back: a refused setting in the batch keeps its toast.
 export async function flushDec(a: DecSetup, b: DecSetup) {
-  const c = decDiff(a, b, crsfBaud());
+  const c = decDiff(a, b, crsfBaud(), get().caps.decoder?.lacks);
   if (!c.length) return;
   const clicked = a.prot !== b.prot && b.prot !== 'OFF' ? b.prot : null;
   const err = await ctl(c, undefined, !!clicked);
@@ -45,7 +45,7 @@ export async function flushDec(a: DecSetup, b: DecSetup) {
 async function readDecCfg(force = false) {
   const [prot] = await link.texts(['DEC:PROT?']);
   const p = decProtocol(prot.trim().toUpperCase(), crsfBaud());
-  const keys = p ? decReadFields(p) : [];
+  const keys = p ? decReadFields(p, get().caps.decoder?.lacks) : [];
   const replies = keys.length ? await link.texts(keys.map((k) => `${DEC_PATH(k)}?`)) : [];
   const vals: Partial<DecSetup> = { prot: p?.id ?? 'OFF' };
   keys.forEach((k, i) => { const v = decValue(k, replies[i]); if (v !== undefined) vals[k] = v; });

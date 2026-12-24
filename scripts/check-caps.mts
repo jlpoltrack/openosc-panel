@@ -6,7 +6,7 @@ import { nums, parseCaps, text, words } from '../src/caps/fields.ts';
 import { FW, openoscCaps, openoscProfile } from '../src/caps/openosc.ts';
 import { freehdsCaps } from '../src/caps/freehds.ts';
 import { ampLimit, bodeMaxHz, MEM_DEPTHS, slopeCmd, slopeOf } from '../src/device.ts';
-import { DEC_PROTOCOLS, decProtocols } from '../src/decoder.ts';
+import { DEC_DEFAULTS, DEC_FIELDS, DEC_PROTOCOLS, decFields, decOptions, decProtocol, decProtocols, decReadFields } from '../src/decoder.ts';
 import { msgText, type Caps } from '../src/caps/index.ts';
 import { derivedOff, modeOff } from '../src/caps/derive.ts';
 
@@ -219,6 +219,12 @@ const findings = (file: string, src: string) => {
   assert.deepEqual(decProtocols(c.decoder!).map((p) => p.id), ['UART', 'I2C', 'SPI', 'LIN', 'CAN', 'RS232', 'RS485', 'ONEWIRE', 'MODBUS', 'WS2812', 'IR', 'MDIO'], 'only the protocols it has');
   assert.equal(decProtocols(openoscCaps('ZT703S', '0.23.31').decoder!).length, DEC_PROTOCOLS.length, 'OpenOSC: every protocol offered');
   assert.deepEqual([c.dmm!.funcs.includes('TEMP'), c.dmm!.funcs.length, c.scope.coups, c.commands], [false, 12, ['DC', 'AC', 'GND'], null], 'no thermocouple; GND');
+  // Every setting shown, sent or read is one of its commands (decode_scpi.c's table).
+  const cmds = ['UART:SOUR', 'UART:BAUD', 'UART:BITS', 'UART:PAR', 'UART:STOP', 'UART:POL', 'I2C:SDA', 'SPI:SCLK', 'SPI:MODE', 'SPI:BITO', 'RS485:SOUR',
+    'RS485:POL', 'LIN:BAUD', 'LIN:CHEC', 'CAN:SOUR', 'CAN:BITR', 'CAN:SAMP', 'CAN:FD:BITR', 'CAN:FD:SAMP'].map((x) => `DEC:${x}`), lacks = c.decoder!.lacks!;
+  const used = decProtocols(c.decoder!).flatMap((p) => [...decReadFields(decProtocol(p.id)!, lacks), ...decFields(p.id, { ...DEC_DEFAULTS, hystMode: 'MAN' }, false, lacks)]);
+  assert.deepEqual([...new Set(used.map((k) => DEC_FIELDS[k].path as string))].sort(), cmds.sort(), 'only decoder settings it has');
+  assert.deepEqual(decOptions(DEC_FIELDS.par, undefined, lacks.par as string[]).map((o) => o.id), ['NONE', 'EVEN', 'ODD'], 'no MARK or SPACE');
   const own = freehdsCaps('HDS25S', '0.24.0', 'DATA=WAVE;PROF;SEGM');
   assert.deepEqual([c.scope.slopes, own.scope.slopes], [['POS', 'NEG'], ['POS', 'NEG', 'RFAL']], 'either edge with its own FPGA image only');
   assert.deepEqual([slopeOf('EITH'), slopeCmd('RFAL', own.scope.bothEdges), slopeCmd('RFAL'), slopeCmd('NEG', 'EITH')], ['RFAL', 'TRIG:EDGE:SLOP EITH', 'TRIG:EDGE:SLOP RFAL', 'TRIG:EDGE:SLOP NEG']);

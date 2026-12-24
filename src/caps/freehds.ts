@@ -2,6 +2,7 @@
 // takes OpenOSC's commands under its own *IDN? (`FreeHDS,<model>,<serial>,<version>`) and USB IDs. One board record:
 // a sister model differs in what the panel doesn't ask. Values from FreeHDS's source and docs.
 import { DMM_FUNC_IDS, TRIG_TYPES, type Profile } from '../device';
+import type { DecLacks } from '../decoder';
 import { N_ } from '../i18n';
 import { parseCaps, words } from './fields';
 import { fwAtLeast } from './openosc';
@@ -11,6 +12,13 @@ const msg = (text: string): Msg => ({ text });
 
 // Its protocols (DEC:PROT): the others answer -224, so they aren't offered.
 const DECODERS = ['UART', 'I2C', 'SPI', 'LIN', 'CAN', 'RS232', 'RS485', 'ONEWIRE', 'MODBUS', 'WS2812', 'IR', 'MDIO'];
+
+// Decoder settings it has no command for (it finds the thresholds from the signal), and frames it refuses.
+const DEC_LACKS: DecLacks = {
+  order: true, rs232Thr: true, rs485Thr: true, canThr: true, thr1: true, thr2: true, hystMode: true, hyst: true,
+  spiBits: true, spiWord: true, spiPause: true, spiPoint: true,
+  bits: ['9'], par: ['MARK', 'SPAC'], stop: ['1.5'],
+};
 
 export function freehdsCaps(model: string, fw: string | undefined, capReply = ''): Caps {
   const data = words(parseCaps(capReply), 'DATA', ['PROF', 'SEGM'] as const);
@@ -73,7 +81,7 @@ export function freehdsCaps(model: string, fw: string | undefined, capReply = ''
       funcs: DMM_FUNC_IDS.filter((x) => x !== 'LOOP' && x !== 'TEMP') }, // no thermocouple: CONF:TEMP answers -113
     // One USB session whatever the screen shows; SYST:PROF? from 0.20.0.
     session: { oneSession: true, par: false, prof: data.includes('PROF'), both: false },
-    decoder: { setup: true, protocols: DECODERS, irRc: true, crsfBaud: false },
+    decoder: { setup: true, protocols: DECODERS, lacks: DEC_LACKS, irRc: true, crsfBaud: false },
     files: true,
     signal: true,
     buzzer: false,

@@ -1,4 +1,5 @@
 // What the connected device can do, learned once on connect: the only device knowledge outside src/caps/.
+import type { DecLacks } from '../decoder';
 import type { Coupling, DmmFunc, Profile, Shape, Slope, TrigType } from '../device';
 import { t } from '../i18n';
 
@@ -130,8 +131,9 @@ export type Caps = {
     prof: boolean; // SYST:PROF?
     both: boolean; // scope and meter answer at once: no SYST:MODE, no profile to follow
   };
+  // lacks: settings (true) or choices of one it refuses: not shown, sent or read.
   // protocols: the only ones offered; without it every one is, and one the meter lacks is refused.
-  decoder: { setup: boolean; irRc: boolean; crsfBaud: boolean; protocols?: string[] } | null; // crsfBaud: DEC:CRSF:BAUD
+  decoder: { setup: boolean; irRc: boolean; crsfBaud: boolean; protocols?: string[]; lacks?: DecLacks } | null; // crsfBaud: DEC:CRSF:BAUD
   files: boolean; // MMEM: the meter's own files
   signal: boolean; // SYST:WIRE:RSSI?
   buzzer: boolean; // SYST:WIRE:BUZZ
