@@ -1,8 +1,8 @@
 // Signal generator: settings diff (order matters, see genDiff) and readback.
-import { bodeTimebase, SHAPES, vdiv, widestShape, type GenFunc, type Shape } from '../device';
+import { ampDp, stepDp, bodeTimebase, SHAPES, vdiv, widestShape, type GenFunc, type Shape } from '../device';
 import { need, type GenCaps } from '../caps';
 import { mathScaleNear } from '../frame';
-import type { State } from '../store';
+import { GEN_PROGRAMS, type State } from '../store';
 import { arbBlock, codesOf } from '../arb';
 import { ctl, fail, finite, get, link, on, onOff, remote, set } from './core';
 import { t } from '../i18n';
@@ -50,9 +50,10 @@ export function genDiff(a: Gen, b: Gen, gen: GenCaps): string[] {
   const levels = gen.level === 'dac', amplitude = gen.level === 'amp';
   // ZT706S: the amplitude cap depends on shape and frequency, so a lower amplitude goes first
   // and a higher one last (the firmware refuses a combination over the cap with -221/-222).
-  const amp = amplitude && a.amp !== b.amp ? [`SOUR:VOLT ${b.amp.toFixed(gen.amp.dp)}`] : [];
+  const amp = amplitude && a.amp !== b.amp ? [`SOUR:VOLT ${b.amp.toFixed(ampDp(gen))}`] : [];
   const rest = GEN_SETTERS.filter(([k, , only]) => a[k] !== b[k] && (!only || levels)).map(([, cmd]) => cmd(b));
-  return [...(b.amp < a.amp ? amp : []), ...shapeAndFreq(a, b, gen), ...(b.amp > a.amp ? amp : []), ...rest];
+  const offs = gen.offset && a.offset !== b.offset ? [`SOUR:VOLT:OFFS ${b.offset.toFixed(stepDp(gen.offset.step))}`] : [];
+  return [...(b.amp < a.amp ? amp : []), ...shapeAndFreq(a, b, gen), ...(b.amp > a.amp ? amp : []), ...offs, ...rest];
 }
 
 export async function flushGen(a: Gen, b: Gen) {
@@ -76,8 +77,8 @@ export async function readGen() {
   if (!gen) return;
   const levels = gen.level === 'dac', amplitude = gen.level === 'amp';
   const extra = levels ? ['SOUR:LEV:PROF?', 'SOUR:LEV:LOW?', 'SOUR:LEV:HIGH?', 'SOUR:SQU:DRIV?'] : amplitude ? ['SOUR:VOLT?'] : [];
-  const arb = gen.arb ? ['SOUR:ARB:SRAT?'] : [];
-  const r = await link.texts(['SOUR:FUNC?', 'SOUR:FREQ?', 'SOUR:PULS:DCYC?', 'OUTP?', 'OUTP:STAR?', ...extra, ...arb]).catch(() => null);
+  const arb = gen.arb ? ['SOUR:ARB:SRAT?'] : [], offs = gen.offset ? ['SOUR:VOLT:OFFS?'] : [], prog = gen.program ? ['SOUR:FUNC:MODE?'] : [];
+  const r = await link.texts(['SOUR:FUNC?', 'SOUR:FREQ?', 'SOUR:PULS:DCYC?', 'OUTP?', 'OUTP:STAR?', ...extra, ...offs, ...prog, ...arb]).catch(() => null);
   if (!r) return;
   remote('gen', parseGen(r, get().gen, gen, arb.length > 0), true);
 }
@@ -89,9 +90,12 @@ export function parseGen(r: string[], g: Gen, gen: GenCaps, arb: boolean): Gen {
   const isArb = func.toUpperCase().startsWith('ARB');
   const shape = isArb ? 'ARB' : (SHAPES.find((s) => func.toUpperCase().startsWith(s.id))?.id ?? g.shape);
   const extra = levels ? parseLevels(r.slice(5), g) : amplitude ? { amp: finite(r[5], g.amp) } : {};
+  const at = 5 + (levels ? 4 : amplitude ? 1 : 0); // offset, then program, after the level replies
+  const program = gen.program ? GEN_PROGRAMS.find((p) => r[at + (gen.offset ? 1 : 0)]?.trim().toUpperCase() === p) ?? 'CONT' : g.program;
   return {
     ...g, ...extra, shape, freq: isArb ? g.freq : finite(freq, g.freq), duty: finite(duty, g.duty), out: on(out),
     startup: star.toUpperCase().startsWith('REST'), arbRate: arb ? finite(r.at(-1)!, g.arbRate) : g.arbRate,
+    offset: gen.offset ? finite(r[at], g.offset) : g.offset, program,
   };
 }
 
@@ -130,6 +134,7 @@ export function curveTracePlan(st: Pick<State, 'caps' | 'scope' | 'gen' | 'mathR
   return {
     xyAxes: { x: 'CH2', y: 'MATH' } as const,
     math: { op: 'SUB' as const, perR: true, scale: mathScaleNear(vdiv(ch[0]) / st.mathR), offsetDiv: TRACE.zeroDiv },
+    mathAc: false, // AC would take the current's mean out: the curve would sit at the wrong current
     gen: { shape: 'TRI' as const, freq: TRACE.hz, ...(levels && { prof: 'CUST' as const, low: 0, high: 4095 }) },
     scope: { ch, tb: bodeTimebase(TRACE.hz, timebases) },
   };
@@ -140,7 +145,7 @@ export async function curveTrace() {
   if (!get().caps.gen) return;
   await readGen();
   const p = curveTracePlan(get());
-  set({ xyAxes: p.xyAxes, math: p.math });
+  set({ xyAxes: p.xyAxes, math: p.math, mathAc: p.mathAc });
   get().patch('gen', p.gen);
   get().patch('scope', p.scope);
 }

@@ -2,13 +2,13 @@ import { clsx } from 'clsx';
 import { AudioWaveform, ChevronDown, ChevronFirst, ChevronLast, ChevronLeft, ChevronRight, Crosshair, Eraser, FileUp, Info, FileSpreadsheet, History, ImageDown, Keyboard, ListChecks, RotateCcw, Snowflake, Sparkles, Waves, Zap, ZoomIn, type LucideIcon } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { REDUCTIONS, type Reduction, HALVED_NOTE, interleaveBlockers, isRolling, vdiv } from '../device';
-import { ch2Off, genHalved, interleaveNote, interleaveOff, memDepths, probeChoices, samplesShown, scopeChannels, stepAt, stepBy, useDevice, vdivSteps } from './screens';
+import { ch2Off, cmdOff, genHalved, interleaveNote, interleaveOff, memDepths, probeChoices, samplesShown, scopeChannels, stepAt, stepBy, useDevice, vdivSteps } from './screens';
 import { approxFreq, type MeasKey } from '../meas';
-import { timeWindow, type Interp, type Refs } from '../frame';
+import { mathUnit, timeWindow, type Interp, type Refs } from '../frame';
 import { clamp, fmtStable, fmtTime, fmtVolt } from '../format';
 import * as io from '../io';
 import { N_, t } from '../i18n';
-import { mathShown, patchCh, useDev, type Channel, type CursorMode, type State } from '../store';
+import { mathSet, mathShown, patchCh, useDev, type Channel, type CursorMode, type State } from '../store';
 import { colors } from '../theme';
 import { Btn, CH_COLOR, Columns, M, Menu, MenuItem, Panel, Row, Seg, SegOrSelect, Select, Slider, Stepper, Toggle, SIDE, SPLIT, useChangedDraw, useToast } from '../ui';
 import { CaptureButtons, ChannelSwitch, Coupling, Fold, HorizontalFold, KEYS_HELP, TriggerFold, useFold, useScopeKeys } from './ScopeCapture';
@@ -78,8 +78,7 @@ export function Scope() {
         <div className="@container/bar">
           <div className="flex flex-wrap items-center gap-2 @max-[46rem]/bar:gap-1">
             <CaptureButtons>
-              <Btn onClick={() => void io.scopeForce()} disabled={stat !== 'WAIT'} title={t('Force a trigger (TFORce)')}><Zap size={13} /> <span className="@max-6xl/bar:sr-only">{t('Force')}</span></Btn>
-              <Btn onClick={() => void auto()} title={t('Auto setup')}><Sparkles size={13} /> <span className="@max-6xl/bar:sr-only">{t('Auto')}</span></Btn>
+              <ForceAuto waiting={stat === 'WAIT'} auto={auto} />
             </CaptureButtons>
             <PlotTools onExport={(fmt) => void save(fmt)} refs={refs} onRefs={() => setRefs(io.scopeData.refs)} say={say} />
           </div>
@@ -172,15 +171,15 @@ function reductionTag(s: State['scope'], ch: number) {
 function ChannelLabels({ s, xy, refs }: { s: State['scope']; xy: boolean; refs: Refs }) {
   useFrameTick(); // the Auto tags follow the frames
   const m = useDev((st) => st.math), shown = useDev(mathShown), math = shown ? m : null;
-  const r = useDev((st) => st.mathR), axes = useDev((st) => st.xyAxes);
-  const labels = xy ? xyLabels({ scope: s, xyAxes: axes, math: m, mathR: r }, shown) : null;
+  const r = useDev((st) => st.mathR), mathIn = useDev((st) => st.mathIn), mathPts = useDev((st) => st.mathPts), mathAc = useDev((st) => st.mathAc), axes = useDev((st) => st.xyAxes);
+  const ms = { math: m, mathR: r, mathIn, mathPts, mathAc }, labels = xy ? xyLabels({ scope: s, xyAxes: axes, ...ms }, shown) : null;
   return (
     <div className="pointer-events-none absolute inset-x-0 bottom-0 flex gap-4 px-3 py-1.5 font-mono text-[11px]">
       {labels?.map((l) => <span key={l.ch} style={{ color: l.ch === 'math' ? MATH_COLOR : CH_COLOR[l.ch] }}>{l.text}</span>)}
       {!xy && s.ch.map((c, i) => c.on && (
         <span key={i} style={{ color: CH_COLOR[i] }}>CH{i + 1} {fmtVolt(vdiv(c))}/div {c.coup} ×{c.probe}{reductionTag(s, i)}</span>
       ))}
-      {!xy && math && <span style={{ color: MATH_COLOR }}>{mathLabel(math, r)}</span>}
+      {!xy && math && <span style={{ color: MATH_COLOR }}>{mathLabel(ms)}</span>}
       {!xy && refs.map((r, i) => r && <span key={`r${i}`} className="opacity-60" style={{ color: CH_COLOR[i] }} title={t("Reference on CH{n}'s scale", { n: i + 1 })}>R{i + 1}</span>)}
       {!xy && <PersistChip />}
     </div>
@@ -328,6 +327,17 @@ function InterleaveState({ requested, state }: { requested: State['scope']['inte
   return <p className="text-[11px] text-amber">{why.length ? t('Not in force: {why}', { why: why.join(', ') }) : t('Not in force')}</p>;
 }
 
+// Off with the reason where the device doesn't list TFORce / AUToscale.
+function ForceAuto({ waiting, auto }: { waiting: boolean; auto: () => Promise<void> }) {
+  const dev = useDevice(), forceOff = cmdOff(dev, 'TFORce'), autoOff = cmdOff(dev, 'AUToscale');
+  return (
+    <>
+      <Btn onClick={() => void io.scopeForce()} disabled={!waiting || !!forceOff} title={forceOff ?? t('Force a trigger (TFORce)')}><Zap size={13} /> <span className="@max-6xl/bar:sr-only">{t('Force')}</span></Btn>
+      <Btn onClick={() => void auto()} disabled={!!autoOff} title={autoOff ?? t('Auto setup')}><Sparkles size={13} /> <span className="@max-6xl/bar:sr-only">{t('Auto')}</span></Btn>
+    </>
+  );
+}
+
 function ChannelBody({ i, c, onChange }: { i: 0 | 1; c: Channel; onChange: (p: Partial<Channel>) => void }) {
   const dev = useDevice(), color = CH_COLOR[i], probes = probeChoices(dev), steps = vdivSteps(dev), at = stepAt(steps, c.vdivMv);
   return (
@@ -337,7 +347,7 @@ function ChannelBody({ i, c, onChange }: { i: 0 | 1; c: Channel; onChange: (p: P
       <Slider label={c.shiftDiv ? t('Position (meter view {shift})', { shift: `${c.shiftDiv > 0 ? '+' : ''}${c.shiftDiv.toFixed(2)}` }) : t('Position')} value={c.offsetDiv}
         {...offsetRange(c)} step={OFFSET_STEP} reset={c.shiftDiv} show={`${c.offsetDiv.toFixed(2)} div`} color={color} onChange={(offsetDiv) => onChange({ offsetDiv })} />
       <Row label={t("Probe")}>
-        <Select label={t('CH{n} probe', { n: i + 1 })} value={c.probe} options={probes.map((p) => ({ id: p, label: `×${p}` }))} onChange={(probe) => onChange({ probe })} />
+        <Select label={t('CH{n} probe', { n: i + 1 })} off={cmdOff(dev, 'CHAN1:PROB')} value={c.probe} options={probes.map((p) => ({ id: p, label: `×${p}` }))} onChange={(probe) => onChange({ probe })} />
       </Row>
     </div>
   );
@@ -380,11 +390,13 @@ function AcquisitionBody({ s, set }: { s: State['scope']; set: (p: Partial<State
   return (
     <div className="space-y-3">
       <Row label={t('Points / channel')}>
-        <Select label={t('Memory depth')} value={depths.reduce((b, d) => (Math.abs(d - s.mdepth) < Math.abs(b - s.mdepth) ? d : b))} options={depths.map((d) => ({ id: d, label: d % 1024 ? `${d / 1000}k` : `${d / 1024}K` }))} onChange={(mdepth) => set({ mdepth })} />
+        {depths.length
+          ? <Select label={t('Memory depth')} value={depths.reduce((b, d) => (Math.abs(d - s.mdepth) < Math.abs(b - s.mdepth) ? d : b))} options={depths.map((d) => ({ id: d, label: d % 1024 ? `${d / 1000}k` : `${d / 1024}K` }))} onChange={(mdepth) => set({ mdepth })} />
+          : <span className="font-mono" title={cmdOff(dev, 'ACQ:MDEP')}>{`${+(s.mdepth / 1024).toFixed(1)}K`}</span>}
       </Row>
       <Row label={t('Sample rate')}><span className="font-mono">{fmtSps(status.srate)}</span></Row>
       {halved && <p className="flex gap-1.5 text-[11px] text-amber"><Info size={13} className="shrink-0" /> {t(HALVED_NOTE)}</p>}
-      <Toggle label={t("Roll mode (slow timebases)")} on={s.roll} onChange={(roll) => set({ roll })} />
+      <Toggle label={t("Roll mode (slow timebases)")} on={s.roll} onChange={(roll) => set({ roll })} disabled={!!cmdOff(dev, 'ACQ:ROLL')} />
       {samplesShown(dev) && <Samples value={s.reduction} set={set} />}
       <Interpolation />
       <Row label={t("CH1 interleave")}>
@@ -511,9 +523,9 @@ function useDrawLoop(ref: React.RefObject<HTMLCanvasElement | null>, cur: React.
     const p = st.scopeMark, ch = p ? (+p[0] as 0 | 1 | 2) : 0, meas = p && io.shownMeas()[ch];
     const mark = p && meas ? { ch, key: p.slice(2) as MeasKey, meas, marks: io.shownMarks()[ch] } : null;
     return {
-      key: [io.scopeData.frames, hist, p, io.scopeData.meas, io.scopeData.refs, io.scopeData.math, math, st.math, st.mathR, st.scope, zoom, st.cursors, st.xy, st.xyStyle, st.xyAxes, xyAt.current, st.scopeInterp, st.theme, persist, io.scopeData.persist.version, k.a, k.b, k.ya, k.yb, c.clientWidth, c.clientHeight, devicePixelRatio],
+      key: [io.scopeData.frames, hist, p, io.scopeData.meas, io.scopeData.refs, io.scopeData.math, math, st.math, st.mathR, st.mathIn, st.mathPts, st.mathAc, st.scope, zoom, st.cursors, st.xy, st.xyStyle, st.xyAxes, xyAt.current, st.scopeInterp, st.theme, persist, io.scopeData.persist.version, k.a, k.b, k.ya, k.yb, c.clientWidth, c.clientHeight, devicePixelRatio],
       draw: () => {
-        draw(c, st.scope, io.scopeData.frames, io.scopeData.refs, math ? { frame: hist ? hist.math : io.scopeData.math, ...st.math } : null, k, st.cursors, st.xy ? { style: st.xyStyle, axes: st.xyAxes, math: math ? st.math : null, r: st.mathR, pointer: xyAt.current } : null, zoom, st.scopeInterp, io.scopeData.record?.samples ?? 0, persist, hist?.frames ?? null, st.caps.scope.rollTb, mark);
+        draw(c, st.scope, io.scopeData.frames, io.scopeData.refs, math ? { frame: hist ? hist.math : io.scopeData.math, ...st.math } : null, k, st.cursors, st.xy ? { style: st.xyStyle, axes: st.xyAxes, math: math ? { ...mathSet(st), scale: st.math.scale, offsetDiv: st.math.offsetDiv, unit: mathUnit(st.math.op, st.math.perR) } : null, pointer: xyAt.current } : null, zoom, st.scopeInterp, io.scopeData.record?.samples ?? 0, persist, hist?.frames ?? null, st.caps.scope.rollTb, mark, !!st.caps.commands);
         if (xyLine.current) xyLine.current.textContent = xyReadout();
       },
     };
@@ -546,7 +558,7 @@ function pngRows(withFft: boolean, cur: Cur, cursors: CursorMode) {
     }
     add(parts, '   ', colors().ch[i]);
   });
-  const mathText = xy ? xyText.find((l) => l.ch === 'math')?.text : mathShown(st) && mathLabel(st.math, st.mathR);
+  const mathText = xy ? xyText.find((l) => l.ch === 'math')?.text : mathShown(st) && mathLabel(st);
   if (mathText) add([mathText], ' ', colors().math);
   if (!xy) io.scopeData.refs.forEach((r, i) => r && add([t("R{n} (dashed): reference on CH{n}'s scale", { n: i + 1 })], ' ', colors().ch[i]));
   if (st.scopeHistory) add([t('history −{back} / {n}: an earlier frame the panel fetched, readouts from its points', { back: st.scopeHistory, n: io.scopeData.history.length })], ' ', colors().accent);

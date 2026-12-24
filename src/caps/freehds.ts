@@ -1,7 +1,7 @@
 // The FreeHDS adapter: Owon's HDS25/242/272 handheld scopes on FreeHDS firmware (github.com/jlpoltrack/FreeHDS). It
 // takes OpenOSC's commands under its own *IDN? (`FreeHDS,<model>,<serial>,<version>`) and USB IDs. One board record:
 // a sister model differs in what the panel doesn't ask. Values from FreeHDS's source and docs.
-import { TRIG_TYPES, type Profile } from '../device';
+import { DMM_FUNC_IDS, TRIG_TYPES, type Profile } from '../device';
 import { N_ } from '../i18n';
 import { parseCaps, words } from './fields';
 import { fwAtLeast } from './openosc';
@@ -9,10 +9,11 @@ import type { Caps, Link, Msg } from '.';
 
 const msg = (text: string): Msg => ({ text });
 
-// Its protocols (DEC:PROT); the others answer -224.
+// Its protocols (DEC:PROT): the others answer -224, so they aren't offered.
 const DECODERS = ['UART', 'I2C', 'SPI', 'LIN', 'CAN', 'RS232', 'RS485', 'ONEWIRE', 'MODBUS', 'WS2812', 'IR', 'MDIO'];
 
 export function freehdsCaps(model: string, fw: string | undefined, capReply = ''): Caps {
+  const data = words(parseCaps(capReply), 'DATA', ['PROF', 'SEGM'] as const);
   return {
     board: model,
     firmware: `FreeHDS ${fw ?? '?'}`,
@@ -30,7 +31,10 @@ export function freehdsCaps(model: string, fw: string | undefined, capReply = ''
       vdivMv: [10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000],
       fine: true, // TIM:VERN, CHANn:VERN
       probes: [1, 10, 100, 1000],
-      depths: [8000], // each channel's
+      depths: [8000], depthShared: false,
+      coups: ['DC', 'AC', 'GND'],
+      // Either edge is its own FPGA image's, which SEGM tells; stock's has none (-241).
+      slopes: data.includes('SEGM') ? ['POS', 'NEG', 'RFAL'] : ['POS', 'NEG'], bothEdges: 'EITH',
       trigTypes: TRIG_TYPES.map((x) => x.id),
       interleave: false,
       interleaveNote: msg(N_('This scope interleaves CH1 alone by itself on fast timebases.')),
@@ -50,7 +54,7 @@ export function freehdsCaps(model: string, fw: string | undefined, capReply = ''
       dutyShape: 'PULS',
       level: 'amp',
       amp: {
-        min: 0.01, dp: 2, unit: 'Vpp',
+        min: 0.01, step: 0.01, unit: 'Vpp',
         note: msg(N_("Peak to peak at the load, from the scope's calibration: up to 5 V into High-Z, 2.5 V into 50 Ω (set on the scope).")),
       },
       restore: false,
@@ -61,18 +65,20 @@ export function freehdsCaps(model: string, fw: string | undefined, capReply = ''
       halvesScope: false,
       sineByAmp: null,
       ampMax: { shapes: {}, rest: 5 },
-      dacTopV: null,
+      dacTopV: null, offset: null, program: false,
       arb: { minPts: 2, maxPts: 1024, maxRate: 20_000_000 }, // 20 MS/s keeps 2 points at the 10 MHz square limit
       arbNote: null,
     },
-    dmm: { counts: 20000, prefix: true, nativeTc: true, valueText: true, loop: false, warn: true },
+    dmm: { counts: 20000, prefix: true, nativeTc: true, valueText: true, loop: false, warn: true,
+      funcs: DMM_FUNC_IDS.filter((x) => x !== 'LOOP' && x !== 'TEMP') }, // no thermocouple: CONF:TEMP answers -113
     // One USB session whatever the screen shows; SYST:PROF? from 0.20.0.
-    session: { oneSession: true, par: false, prof: words(parseCaps(capReply), 'DATA', ['PROF'] as const).length > 0 },
-    decoder: { setup: true, protocols: DECODERS, irRc: true },
+    session: { oneSession: true, par: false, prof: data.includes('PROF'), both: false },
+    decoder: { setup: true, protocols: DECODERS, irRc: true, crsfBaud: false },
     files: true,
     signal: true,
     buzzer: false,
     tone: false,
+    commands: null,
     why: {
       shapes: msg(N_('This generator has no such shape')),
       cal: msg(N_('The scope calibrates itself: Self calibration in its own menu')),

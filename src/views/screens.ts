@@ -5,7 +5,7 @@ import { clamp, fmtHz } from '../format';
 import { decOptions, decProtocols, type DecField } from '../decoder';
 import { N_, t } from '../i18n';
 import { MEAS_MAX, MEAS_PICKS, useDev, type MeasPick, type State } from '../store';
-import { msgText, need, type Caps, type Feature } from '../caps';
+import { allowOf, msgText, need, NOT_REPORTED, type Caps, type Feature } from '../caps';
 import { derivedOff, modeOff, twoInputs } from '../caps/derive';
 
 // The connected device as the views see it.
@@ -54,7 +54,10 @@ export const stepAt = (steps: number[], v: number) => {
 };
 // The step `d` away from a place: from between two, the first move lands on the next one.
 export const stepBy = (steps: number[], at: number, d: number) => clamp(d > 0 ? Math.floor(at + d) : Math.ceil(at + d), 0, steps.length - 1);
-export const memDepths = (d: Device, ch: Ch) => d.scope.depths.map((x, _, all) => (ch[0].on && ch[1].on && all.length > 1 ? x / 2 : x)); // one: a fixed record, each channel's;
+export const memDepths = (d: Device, ch: Ch) => d.scope.depths.map((x) => (d.scope.depthShared && ch[0].on && ch[1].on ? x / 2 : x));
+// A control whose command the device doesn't list (COMMANDS.md): off, with the reason. OpenOSC lists none: all on.
+export const cmdOff = (d: Device, cmd: string): string | undefined =>
+  !d.commands || allowOf(d.commands)(cmd) ? undefined : msgText(NOT_REPORTED)!;
 export const genHalved = (d: Device, g: Gen) => !!d.gen && genHalvesScope(d.gen, g);
 export const samplesShown = (d: Device) => d.scope.mean;
 export const overviewShown = (d: Device) => d.scope.frames;
@@ -104,4 +107,6 @@ export const bodeTime = (d: Device, plan: number[], via: LinkKind) => bodeEta(pl
 export const dmmFormat = (d: Device, func: DmmFunc | undefined) => dmmFormatter(!!d.dmm?.valueText, func);
 export const dmmNativeTc = (d: Device) => !!d.dmm?.nativeTc;
 export const hasLoop = (d: Device) => !!d.dmm?.loop;
+// The function buttons: each group with only the functions the device offers, empty groups dropped.
+export const funcGroups = (d: Device, groups: DmmFunc[][]) => groups.map((g) => g.filter((f) => !!d.dmm?.funcs.includes(f))).filter((g) => g.length);
 export const dmmCounts = (d: Device) => need(d, 'dmm').counts;

@@ -3,9 +3,10 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { assert, passed } from './assert.mts';
 import { nums, parseCaps, text, words } from '../src/caps/fields.ts';
-import { openoscCaps, openoscProfile } from '../src/caps/openosc.ts';
+import { FW, openoscCaps, openoscProfile } from '../src/caps/openosc.ts';
 import { freehdsCaps } from '../src/caps/freehds.ts';
-import { ampLimit, bodeMaxHz } from '../src/device.ts';
+import { ampLimit, bodeMaxHz, MEM_DEPTHS, slopeCmd, slopeOf } from '../src/device.ts';
+import { DEC_PROTOCOLS, decProtocols } from '../src/decoder.ts';
 import { msgText, type Caps } from '../src/caps/index.ts';
 import { derivedOff, modeOff } from '../src/caps/derive.ts';
 
@@ -58,7 +59,12 @@ import { derivedOff, modeOff } from '../src/caps/derive.ts';
   assert.deepEqual(z703.scope.probes, [1, 10, 20, 50, 100, 200, 500, 1000, 10000]);
   assert.deepEqual(z703.scope.trigTypes, ['EDGE', 'PULS', 'RUNT', 'SLOP']);
   assert.deepEqual(Object.keys(z703.why), [], '703 on 0.23.31: nothing off');
-  assert.deepEqual(z703.decoder.protocols.length, 17);
+  assert.deepEqual([z703.decoder.crsfBaud, z703.gen.program], [false, false], '0.23.31: no CRSF baud, no generator program');
+  const gd32 = (rec: string) => openoscCaps('ZT703S', '0.24.3', `MODEL=ZT703S,FW=0.24.3,CHAN=2${rec},GEN=DAC`).scope.depths;
+  assert.deepEqual([gd32(',REC=262144'), gd32(',REC=524288'), gd32('')], [[65536, 131072, 262144], MEM_DEPTHS, MEM_DEPTHS], 'depths up to SYST:CAP? REC, the board list without it');
+  const fw = (v: string, m: 'ZT703S' | 'ZT706S' = 'ZT703S') => openoscCaps(m, v);
+  assert.deepEqual([fw('0.23.32').gen.program, fw('0.24.0').gen.program, fw('0.24.0', 'ZT706S').gen.program], [false, true, false], 'SOUR:FUNC:MODE? on a ZT703S from 0.24.0 only');
+  assert.deepEqual([fw('0.24.3').decoder.crsfBaud, fw(FW.crsfBaud).decoder.crsfBaud], [false, true], 'CRSF baud from FW.crsfBaud');
   assert.match(msgText(z703.scope.interleaveNote)!, /experimental on the ZT703S/);
   const tone = (cap: string) => openoscCaps('ZT703S', '0.23.31', cap).tone;
   assert.deepEqual([tone(`MODEL=ZT703S,${CAP}`), tone('DATA=WAVE;TON'), tone(CAP.replace(';TONE', '')), tone('')], [true, false, false, false], 'TONE: only that word in DATA');
@@ -96,14 +102,13 @@ import { derivedOff, modeOff } from '../src/caps/derive.ts';
   assert.deepEqual(old.scope.trigTypes, ['EDGE'], '0.21.9: Edge only (qualified from 0.21.19)');
   assert.deepEqual([old.scope.frames, old.scope.grouped, old.scope.mean, old.scope.view, old.dmm.prefix, old.decoder.setup, old.signal, old.tone],
     [true, false, false, false, false, false, false, false]);
-  assert.deepEqual(old.decoder.protocols, [], 'no decoder protocols below 0.22.12');
   assert.deepEqual(Object.keys(old.why).sort(), ['arb', 'cal', 'decoderSetup', 'qualTrig']);
   assert.equal(msgText(old.why.qualTrig), 'Needs OpenOSC 0.21.19 or newer');
   assert.equal(msgText(old.why.arb), 'The arbitrary waveform needs OpenOSC 0.22.12 or newer');
 
   assert.deepEqual([openoscCaps('ZT703S', '0.22.12').dmm.valueText, openoscCaps('ZT703S', '0.22.11').dmm.valueText, openoscCaps('ZT703S', undefined).dmm.valueText], [true, false, false], 'R/C per value from 0.22.12');
   const mid = openoscCaps('ZT706S', '0.22.12');
-  assert.deepEqual([mid.scope.grouped, mid.scope.view, mid.dmm.nativeTc, mid.dmm.warn, mid.dmm.loop, mid.decoder.protocols.length, mid.decoder.irRc], [true, false, true, false, false, 8, false]);
+  assert.deepEqual([mid.scope.grouped, mid.scope.view, mid.dmm.nativeTc, mid.dmm.warn, mid.dmm.loop, mid.decoder.setup, mid.decoder.irRc], [true, false, true, false, false, true, false]);
   assert.deepEqual(Object.keys(mid.why), ['cal'], '0.22.12: only calibration off');
 
   const ancient = openoscCaps('ZT703S', '0.20.9');
@@ -211,7 +216,12 @@ const findings = (file: string, src: string) => {
   assert.deepEqual([c.scope.vdivMv[0], c.scope.probes, c.scope.depths, c.scope.fine], [10, [1, 10, 100, 1000], [8000], true]);
   assert.deepEqual([c.gen!.maxHz.TRI, old.gen!.maxHz.TRI, c.session.prof, old.session.prof], [1e6, 0, true, false], '0.20.0: a triangle, SYST:PROF?');
   assert.deepEqual([ampLimit(c.gen!, 'SIN', 25e6), bodeMaxHz(c.gen!, 5), c.gen!.restore, c.gen!.dutyShape], [5, 25e6, false, 'PULS']);
-  assert.ok(!c.decoder!.protocols.some((p) => ['DMX512', 'MAVLINK', 'SBUS', 'CRSF', 'DSHOT'].includes(p)), 'no protocol it refuses');
+  assert.deepEqual(decProtocols(c.decoder!).map((p) => p.id), ['UART', 'I2C', 'SPI', 'LIN', 'CAN', 'RS232', 'RS485', 'ONEWIRE', 'MODBUS', 'WS2812', 'IR', 'MDIO'], 'only the protocols it has');
+  assert.equal(decProtocols(openoscCaps('ZT703S', '0.23.31').decoder!).length, DEC_PROTOCOLS.length, 'OpenOSC: every protocol offered');
+  assert.deepEqual([c.dmm!.funcs.includes('TEMP'), c.dmm!.funcs.length, c.scope.coups, c.commands], [false, 12, ['DC', 'AC', 'GND'], null], 'no thermocouple; GND');
+  const own = freehdsCaps('HDS25S', '0.24.0', 'DATA=WAVE;PROF;SEGM');
+  assert.deepEqual([c.scope.slopes, own.scope.slopes], [['POS', 'NEG'], ['POS', 'NEG', 'RFAL']], 'either edge with its own FPGA image only');
+  assert.deepEqual([slopeOf('EITH'), slopeCmd('RFAL', own.scope.bothEdges), slopeCmd('RFAL'), slopeCmd('NEG', 'EITH')], ['RFAL', 'TRIG:EDGE:SLOP EITH', 'TRIG:EDGE:SLOP RFAL', 'TRIG:EDGE:SLOP NEG']);
   assert.deepEqual([modeOff(c, 'gen'), modeOff(c, 'dmm'), modeOff(c, 'bode'), derivedOff(c).xy], [null, null, null, null]);
   assert.ok(!openoscCaps('ZT703S', '0.23.31').scope.fine && openoscCaps('ZT703S', '0.23.31').gen!.restore, 'the ZT boards as before');
 }

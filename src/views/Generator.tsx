@@ -1,10 +1,9 @@
 import { clsx } from 'clsx';
 import { Info, Power } from 'lucide-react';
 import { useEffect, useRef, useState, type RefObject } from 'react';
-import { ampLimit, angleWidth, genLabel, HALVED_NOTE, SERVO, SERVO_SPANS, servoDuty, servoWidth, SHAPES, widthAngle, type ServoSpan, type Shape } from '../device';
-import { fixedLevelLabel, fixedLevelNote, genHalved, genShapes, genSpec, levelPanel, shapeOff, useDevice, type Device } from './screens';
+import { ampDp, ampLimit, stepDp, angleWidth, genLabel, GEN_PROGRAM_LABEL, HALVED_NOTE, PROGRAM_FREQ_NOTE, SERVO, SERVO_SPANS, servoDuty, servoWidth, SHAPES, widthAngle, type ServoSpan, type Shape } from '../device';
+import { cmdOff, fixedLevelLabel, fixedLevelNote, genHalved, genShapes, genSpec, levelPanel, shapeOff, useDevice, type Device } from './screens';
 import { clamp, fmtHz, fmtStable, parseHz, startsFreqEntry } from '../format';
-import { msgText } from '../caps';
 import { t } from '../i18n';
 import { useDev, type State } from '../store';
 import { Btn, Panel, Row, Seg, SiField, Slider, Toggle, typingIn, SIDE, SPLIT } from '../ui';
@@ -79,7 +78,7 @@ export function Generator() {
   return (
     <div className={`${SPLIT} @[77rem]/main:grid-cols-[1fr_320px]`}>
       <div className="min-w-0 space-y-4">
-        <Panel title={t("Waveform")} right={arb && <span className="rounded border border-accent/40 px-2 py-0.5 text-xs font-semibold text-accent">AWG</span>}>
+        <Panel title={t("Waveform")} right={arb ? <span className="rounded border border-accent/40 px-2 py-0.5 text-xs font-semibold text-accent">AWG</span> : <ProgramChip program={g.program} />}>
           <div className={clsx('grid grid-cols-3 gap-2', shapes.length > 6 ? 'sm:grid-cols-7' : 'sm:grid-cols-6')}>
             {shapes.map((s) => (
               <button
@@ -111,7 +110,10 @@ export function Generator() {
               <Info size={15} /> {t('The meter plays its arbitrary waveform: set its rate on the Arbitrary workspace.')}
             </p>
           ) : (
-            <FrequencyControls g={g} label={genLabel(g.shape)} max={spec.maxHz[g.shape]} minHz={spec.minHz} note={note} setNote={setNote} set={set} />
+            <>
+              {(g.program === 'LIN' || g.program === 'LOG') && <p className="mb-2 flex gap-1.5 text-[11px] text-amber"><Info size={13} className="shrink-0" /> {t(PROGRAM_FREQ_NOTE)}</p>}
+              <FrequencyControls g={g} label={genLabel(g.shape)} max={spec.maxHz[g.shape]} minHz={spec.minHz} note={note} setNote={setNote} set={set} />
+            </>
           )}
         </Panel>
 
@@ -123,14 +125,27 @@ export function Generator() {
 
         {g.shape === spec.dutyShape && <SquarePanel g={g} dev={dev} set={set} />}
         {level === 'dac' ? <LevelPanel g={g} set={set} /> : level === 'amp' ? <AmplitudePanel g={g} set={set} /> : <LogicLevelPanel dev={dev} />}
+        {spec.offset && <OffsetPanel g={g} o={spec.offset} set={set} />}
         {spec.dutyShape === 'SQU' && <ServoPanel g={g} set={set} />}{/* it plays a square with a duty */}
 
-        <Panel title={t('Power-on')}>
-          <Toggle label={t('Restore output at power-on')} on={g.startup} disabled={!spec.restore} onChange={(startup) => set({ startup })} />
-          {!spec.restore && <p className="mt-2 text-[11px] text-muted">{t('The output is always off at power-on.')}</p>}
-        </Panel>
+        {!cmdOff(dev, 'OUTP:STAR') && (
+          <Panel title={t('Power-on')}>
+            <Toggle label={t('Restore output at power-on')} on={g.startup} disabled={!spec.restore} onChange={(startup) => set({ startup })} />
+            {!spec.restore && <p className="mt-2 text-[11px] text-muted">{t('The output is always off at power-on.')}</p>}
+          </Panel>
+        )}
       </aside>
     </div>
+  );
+}
+
+// A sweep or burst the meter plays (set on its screen; SOUR:FUNC:MODE?): named, so a moving frequency isn't a mystery.
+function ProgramChip({ program }: { program: Gen['program'] }) {
+  if (program === 'CONT') return null;
+  return (
+    <span title={t('Set on the meter: Generator → Params → Sweep / Burst')} className="rounded border border-amber/40 px-2 py-0.5 text-xs font-semibold text-amber">
+      {t(GEN_PROGRAM_LABEL[program])} · {t('on the meter')}
+    </span>
   );
 }
 
@@ -194,10 +209,10 @@ function FrequencyControls({ g, label, max, minHz, note, setNote, set }: {
 
 function Preview({ g, dev }: { g: Gen & { shape: Shape }; dev: Device }) {
   // DAC levels: the codes as set. Amplitude: the nominal amplitude on a 0–5 V scale. Fixed: its fixed logic level.
-  const level = levelPanel(dev), { dp, unit } = genSpec(dev).amp;
+  const level = levelPanel(dev), gen = genSpec(dev), dp = ampDp(gen);
   const [lo, hi, label] = level === 'dac'
     ? [g.low / 4095, g.high / 4095, t('DAC code {low} → {high}', { low: g.low, high: g.high })]
-    : level === 'amp' ? [0, g.amp / 5, unit === 'Vpp' ? t('Amplitude {amp} Vpp', { amp: g.amp.toFixed(dp) }) : t('Amplitude {amp} V (nominal)', { amp: g.amp.toFixed(dp) })] : [0, 0.6, fixedLevelLabel(dev)!];
+    : level === 'amp' ? [0, g.amp / 5, gen.amp?.unit === 'Vpp' ? t('Amplitude {amp} Vpp', { amp: g.amp.toFixed(dp) }) : t('Amplitude {amp} V (nominal)', { amp: g.amp.toFixed(dp) })] : [0, 0.6, fixedLevelLabel(dev)!];
   const y = (v: number) => 170 - v * 160;
   return (
     <Panel title={t('Preview')} right={<span className="font-mono text-[11px] text-muted">{label}</span>}>
@@ -305,19 +320,29 @@ function OutputPanel({ g, dev, over, set }: { g: Gen; dev: Device; over: boolean
 
 // The 'amp' level: the device's steps (ZT706S module 0.1 V, FreeHDS 10 mV), capped by shape and frequency (ampLimit).
 function AmplitudePanel({ g, set }: { g: Gen; set: SetGen }) {
-  const spec = genSpec(useDevice()), { min, dp, note } = spec.amp, cap = ampLimit(spec, g.shape, g.freq);
+  const gen = genSpec(useDevice()), cap = ampLimit(gen, g.shape, g.freq), dp = ampDp(gen), a = gen.amp;
   return (
     <Panel title={t('Amplitude')}>
       <div className="space-y-3">
         <Slider
-          label={t('Amplitude')} value={Math.min(g.amp, cap)} min={min} max={cap} step={10 ** -dp} reset={null}
-          show={<span className={clsx(g.amp > cap && 'text-danger')}>{g.amp.toFixed(dp)} V</span>} onChange={(a) => set({ amp: +a.toFixed(dp) })}
+          label={t('Amplitude')} value={Math.min(g.amp, cap)} min={a?.min ?? 0} max={cap} step={a?.step ?? 0.1} reset={null}
+          show={<span className={clsx(g.amp > cap && 'text-danger')}>{g.amp.toFixed(dp)} V</span>} onChange={(v) => set({ amp: +v.toFixed(dp) })}
         />
         <p className="flex gap-1.5 text-[11px] text-muted">
           <Info size={13} className="shrink-0" />
-          {note ? msgText(note) : t('Nominal module amplitude, not measured. Up to {cap} V for this shape and frequency.', { cap: cap.toFixed(1) })}
+          {a && t(a.note.text, { cap: cap.toFixed(dp) })}
         </p>
       </div>
+    </Panel>
+  );
+}
+
+// SOUR:VOLT:OFFS (contract GENOFF).
+function OffsetPanel({ g, o, set }: { g: Gen; o: { min: number; max: number; step: number }; set: SetGen }) {
+  const dp = stepDp(o.step);
+  return (
+    <Panel title={t('DC offset')}>
+      <Slider label={t('DC offset')} value={g.offset} min={o.min} max={o.max} step={o.step} show={`${g.offset.toFixed(dp)} V`} onChange={(v) => set({ offset: +v.toFixed(dp) })} />
     </Panel>
   );
 }

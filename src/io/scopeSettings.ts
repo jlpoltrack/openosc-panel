@@ -1,6 +1,6 @@
 // The scope's settings over SCPI: edits as commands (scopeDiff), the status/settings queries and their replies.
 import type { State } from '../store';
-import { REDUCTIONS, TRIG_READ_TYPES, isBand, type TrigWhen, vdiv } from '../device';
+import { REDUCTIONS, TRIG_READ_TYPES, coupOf, isBand, slopeCmd, slopeOf, type TrigWhen, vdiv } from '../device';
 import { finite, get, link, nearest, now, num, on, onOff } from './core';
 import { swapChan } from '../link';
 import { qualTrig as hasQual } from '../caps';
@@ -45,7 +45,7 @@ export function trigDiff(t: Trig, u: Trig, qual: boolean): string[] {
   const band = qual && isBand(u.type);
   if (qual && t.type !== u.type) c.push(`TRIG:MODE ${u.type}`);
   if (t.src !== u.src) c.push(`TRIG:EDGE:SOUR CHAN${u.src}`);
-  if (t.slope !== u.slope) c.push(`TRIG:EDGE:SLOP ${u.slope}`); // also TRIG:POL: one firmware field
+  if (t.slope !== u.slope) c.push(slopeCmd(u.slope, get().caps.scope.bothEdges)); // also TRIG:POL: one firmware field
   if (qual) c.push(...qualDiff(t, u));
   if (band) c.push(...bandCmds(t, u));
   else if (t.level !== u.level) c.push(`TRIG:EDGE:LEV ${volts(u.level)}`);
@@ -219,7 +219,7 @@ export function settingsOf(r: Settings, q: QualReply | null, view: string[]): Pa
     const pm = parseFloat(view[i] ?? ''), shiftDiv = Number.isFinite(pm) ? +(((500 - pm) * 8) / 1000).toFixed(2) : c.shiftDiv;
     return {
       on: on(r[`d${n}` as 'd1']),
-      coup: r[`c${n}` as 'c1'] === 'AC' ? 'AC' as const : 'DC' as const,
+      coup: coupOf(r[`c${n}` as 'c1']),
       probe: Number.isFinite(probe) ? probe : c.probe,
       vdivMv: Number.isFinite(vd) && Number.isFinite(probe) ? stepOf(get().caps.scope.vdivMv, (vd / probe) * 1000) : c.vdivMv,
       offsetDiv: Number.isFinite(offs) && vd > 0 ? +(offs / vd + shiftDiv).toFixed(2) : c.offsetDiv,
@@ -235,7 +235,7 @@ export function settingsOf(r: Settings, q: QualReply | null, view: string[]): Pa
       ...cur.trig,
       ...(q ? qualOf(q, cur.trig) : {}),
       src: r.src.endsWith('2') ? 2 : 1,
-      slope: r.slope.startsWith('NEG') ? 'NEG' : 'POS',
+      slope: slopeOf(r.slope),
       level: Number.isFinite(num(r.lev)) ? num(r.lev) : cur.trig.level,
       nrej: r.nrej === 'NAN' ? cur.trig.nrej : on(r.nrej),
       pos: Number.isFinite(num(r.pos)) ? num(r.pos) : cur.trig.pos,

@@ -1,12 +1,12 @@
 import { create } from 'zustand';
-import { SIGNAL_NONE, WORKSPACES, type Persist, type ServoSpan, type DmmFunc, type HoldMode, type LinkKind, type Mode, type Profile, type GenFunc, type Signal, type TrigType, type VoltWarn, type TrigWhen, type Workspace, type Reduction } from './device';
+import { SIGNAL_NONE, WORKSPACES, type Persist, type ServoSpan, type Coupling, type DmmFunc, type HoldMode, type LinkKind, type Mode, type Profile, type GenFunc, type Signal, type Slope, type TrigType, type VoltWarn, type TrigWhen, type Workspace, type Reduction } from './device';
 import { DEC_DEFAULTS, type Decoder, type DecSetup } from './decoder';
 import { emptyStats, type DmmStats } from './stats';
 import { IMP_R, type BodePt } from './bodeMath';
 import { NO_SAVED, type BodeKey, type BodeSaved } from './bodeRefs';
 import { MEAS_KEYS } from './meas';
 import type { FftSpan, FftWindow } from './fft';
-import type { Interp, MathOp, XySrc } from './frame';
+import { isPairOp, perROp, type Interp, type MathOp, type MathSet, type XySrc } from './frame';
 import { N_, t } from './i18n';
 import type { TcType } from './thermocouple';
 import { CAL_NONE, type CalView } from './cal';
@@ -36,12 +36,12 @@ type LinkState = 'disconnected' | 'connecting' | 'connected' | 'switching' | 're
 
 // offsetDiv: where the meter draws the channel. shiftDiv: the part of it that is the meter's own Display → Position,
 // which CHAN:OFFS neither reports nor sets (CHAN:OFFS = offsetDiv − shiftDiv).
-export type Channel = { on: boolean; coup: 'DC' | 'AC'; probe: number; vdivMv: number; offsetDiv: number; shiftDiv: number };
+export type Channel = { on: boolean; coup: Coupling; probe: number; vdivMv: number; offsetDiv: number; shiftDiv: number };
 type Sweep = 'AUTO' | 'NORM' | 'SING';
 // slope: also the qualified types' polarity (one firmware field). level: Edge and Pulse; lvLow/lvHigh:
 // the Runt and Rise/fall band (volts); tLow/tUpp: time limits (seconds).
 export type ScopeTrig = {
-  type: TrigType; src: 1 | 2; slope: 'POS' | 'NEG'; level: number; nrej: boolean; pos: number;
+  type: TrigType; src: 1 | 2; slope: Slope; level: number; nrej: boolean; pos: number;
   when: TrigWhen; tLow: number; tUpp: number; lvLow: number; lvHigh: number;
 };
 export const CURSOR_MODES = ['OFF', 'T', 'V', 'TV'] as const; // the device's Off / Time / Level / Time+Level
@@ -61,7 +61,9 @@ export const MEAS_MAX = 8;
 export const TREND_WINDOWS = [10, 60, 600, 3600, 0] as const; // DMM trend, seconds (0: all)
 type TrendY = { key: string; lo: number; hi: number; byTrig?: true }; // `key`: chartKey it was set in; `byTrig`: fitted to the trigger levels
 export type XyStyle = 'dots' | 'lines';
-export const FFT_SCALES = ['DBV', 'DBFS', 'LIN'] as const;
+export const GEN_PROGRAMS = ['CONT', 'LIN', 'LOG', 'BURS'] as const;
+type GenProgram = (typeof GEN_PROGRAMS)[number];
+export const FFT_SCALES = ['DBV', 'DBFS', 'LIN', 'DBU'] as const; // new ones last: saved views stay valid
 export type FftScale = (typeof FFT_SCALES)[number];
 export const DMM_FONTS = ['MONO', 'SANS'] as const; // DMM readout: bold mono (default) or medium sans
 export type DmmFont = (typeof DMM_FONTS)[number];
@@ -89,6 +91,7 @@ export type State = {
   par: boolean; // SYST:PAR on (0.22 level): the meter serves scope and DMM in this session, whatever `profile`
   mode: Mode;
   remote: boolean;
+  devShows: string | null; // MODE=1 device on neither instrument: its SYST:MODE? word (GEN); the panel doesn't switch back
   console: boolean;
   consoleLog: string[];
   shot: boolean;
@@ -120,6 +123,10 @@ export type State = {
   // DMM readout's dB level in AC V/mV (panel-computed, kept) and dB rel's reference in volts (session only).
   dmmDb: DbType;
   dmmFont: DmmFont;
+  // Connect card: offer every serial port, not only OpenOSC's USB ID (other firmware has none of its own); a typed
+  // WebSocket address (a firmware's simulator), '' for the Wireless Module's own. Not saved: a reload is OpenOSC's again.
+  allPorts: boolean;
+  wsAddr: string;
   dmmDbRef: number | null;
   trendY: TrendY | null;
   fft: boolean;
@@ -136,10 +143,14 @@ export type State = {
   scopeInterp: Interp; // how the Y-T trace is drawn between samples more than a pixel apart (never sent)
   persist: Persist; // scope persistence in ms, 0 Off (app-only: the meter's own is neither read nor set)
   servo: { angle: boolean; span: ServoSpan }; // the Generator's servo tester: Width or Angle mode, angle span (view-only)
-  // MATH trace (view-only, off on every load): CH1 op CH2 on its own scale (V/div, V²/div for MUL) and position;
-  // perR: divided by mathR (A, W).
+  // MATH trace (view-only, off on every load) on its own scale (a division, in mathUnit) and position;
+  // perR: + − × divided by mathR (A, W).
   math: { op: 'OFF' | MathOp; scale: number; offsetDiv: number; perR: boolean };
   mathR: number; // MATH ÷ R, Ω (view-only, prefs)
+  mathIn: 0 | 1; // one-channel MATH's input (view-only, prefs)
+  mathPts: number; // MATH moving average, record samples (MATH_PTS; view-only, prefs)
+  mathAc: boolean; // MATH coupling AC: the result less its mean on screen (view-only, prefs)
+  mathThin: boolean; // the moving average spans under 1.5 samples read: the input passes through (io sets it)
   // Record zoom (view-only, honoured only while stopped: io/scope.ts heldZoom): `len` samples from `start`
   // (fractional) of the held record `seq`, `samples` long. null: the normal screen window.
   zoom: { start: number; len: number; seq: number; samples: number } | null;
@@ -164,7 +175,7 @@ export type State = {
   previewRev: number; // moves on every change of the armed preview (dmmlog.ts `dmmPreview`)
   recRev: number; // moves on every change of the recording (dmmlog.ts `dmmRec`, kept out of the store)
   dstats: DmmStats; // of every recorded reading; `n` is the recording's count
-  recorded: { func: DmmFunc; fahrenheit: boolean; rangeMax?: number; tc?: TcType } | null; // what the recording holds (no `tc`: type K)
+  recorded: { func: DmmFunc; fahrenheit: boolean; rangeMax?: number; bySize?: true; tc?: TcType } | null; // what the recording holds (no `tc`: type K; `bySize`: no range list, see dmmScale)
   // A recording found in storage at page load, not restored or discarded yet (io/saved.ts).
   savedOffer: { func: DmmFunc; fahrenheit: boolean; tc?: TcType; valid: number; last: number; known: boolean } | null;
   saveState: { kind: 'idle' } | { kind: 'saved'; at: number } | { kind: 'off'; why: SaveOff };
@@ -191,7 +202,8 @@ export type State = {
 
   // The meter's decoder setup (FW.v022, device.ts DEC_FIELDS), synced like the other slices (io/decoder.ts).
   dec: DecSetup;
-  gen: { shape: GenFunc; freq: number; arbRate: number; duty: number; prof: 'DED' | 'LOW' | 'HIGH' | 'CUST'; low: number; high: number; drive: 'FACT' | 'PWM'; amp: number; out: boolean; startup: boolean };
+  // program: the ZT703S's sweep/burst, read only (set on the meter; SOUR:FUNC:MODE?)
+  gen: { shape: GenFunc; freq: number; arbRate: number; duty: number; prof: 'DED' | 'LOW' | 'HIGH' | 'CUST'; low: number; high: number; drive: 'FACT' | 'PWM'; amp: number; offset: number; out: boolean; startup: boolean; program: GenProgram };
   // points: the Sweep workspace's result, zPoints the Impedance one's (both H = CH2/CH1 points; a sweep fills the
   // workspace it started on). The settings are shared; `ran`: the plan each result was swept with (settings may change after).
   bode: {
@@ -218,13 +230,22 @@ export const unsavedData = (s: State) =>
 
 // Why MATH can't be shown now, null when it can. MATH pairs both channels of one WAV:FRAM? acquisition (as X-Y):
 // slower records come per channel, two acquisitions while running.
-export function mathBlocker(st: Pick<State, 'caps' | 'scope'>): string | null {
+// `op`: an operation about to be picked (a one-channel one then needs either channel: the pick moves the input),
+// else the one in force (its input on). One-channel operations keep the pair's limits: they share its samples read.
+export function mathBlocker(st: Pick<State, 'caps' | 'scope' | 'math' | 'mathIn'>, op?: MathOp | 'OFF'): string | null {
   const off = derivedOff(st.caps).math;
   if (off) return msgText(off)!;
-  if (!(st.scope.ch[0].on && st.scope.ch[1].on)) return t('MATH needs CH1 and CH2 on');
+  const on = st.scope.ch.map((c) => c.on), o = op ?? st.math.op;
+  if (isPairOp(o)) { if (!(on[0] && on[1])) return t('MATH needs CH1 and CH2 on'); }
+  else if (op ? !on[0] && !on[1] : !on[st.mathIn]) return op ? t('MATH needs CH1 or CH2 on') : t('MATH needs CH{n} on', { n: st.mathIn + 1 });
   return st.scope.tb > st.caps.scope.xyMaxTb ? t('MATH needs 100 ms/div or faster') : null;
 }
 export const mathShown = (st: State) => st.math.op !== 'OFF' && !mathBlocker(st);
+// What mathFrame needs, from the state (MATH on).
+export const mathSet = (st: Pick<State, 'math' | 'mathR' | 'mathIn' | 'mathPts' | 'mathAc' | 'scopeStatus'>): MathSet => ({
+  op: st.math.op as MathOp, r: st.math.perR && perROp(st.math.op) ? st.mathR : 1, input: st.mathIn, pts: st.mathPts, ac: st.mathAc,
+  recDt: 1 / st.scopeStatus.srate,
+});
 // The focused readout stays while it is chosen and its trace shown; otherwise it is dropped, not paused, so
 // choosing it again later doesn't bring its markers back unasked.
 const markKept = (st: State, p: MeasPick) => st.scopeMeas.includes(p) && (p[0] === '2' ? mathShown(st) : st.scope.ch[+p[0] as 0 | 1].on);
@@ -249,6 +270,7 @@ export const useDev = create<State>((set) => ({
   par: false,
   mode: 'scope',
   remote: false,
+  devShows: null,
   console: false,
   consoleLog: [],
   shot: false,
@@ -268,6 +290,8 @@ export const useDev = create<State>((set) => ({
   trendWin: 60,
   dmmDb: 'dBm50',
   dmmFont: 'MONO',
+  allPorts: false,
+  wsAddr: '',
   dmmDbRef: null,
   trendY: null,
   fft: false,
@@ -324,7 +348,7 @@ export const useDev = create<State>((set) => ({
   scopeStatus: { stat: '—', srate: NaN, lastSweep: 'AUTO', fcnt: [NaN, NaN], qual: '', interleave: null, capture: { active: false, seq: NaN, since: 0 } },
 
   dec: { prot: 'OFF', ...DEC_DEFAULTS },
-  gen: { shape: 'SIN', freq: 1000, arbRate: 1000, duty: 50, prof: 'DED', low: 0, high: 4095, drive: 'FACT', amp: 3, out: false, startup: false },
+  gen: { shape: 'SIN', freq: 1000, arbRate: 1000, duty: 50, prof: 'DED', low: 0, high: 4095, drive: 'FACT', amp: 3, offset: 0, out: false, startup: false, program: 'CONT' },
   bode: { start: 10, stop: 100_000, custom: false, ppd: 10, count: 100, running: false, stopping: false, progress: 0, at: null, points: [], zPoints: [], ran: {} },
   bodeR: IMP_R.initial,
   bodeSaved: NO_SAVED,
@@ -332,6 +356,10 @@ export const useDev = create<State>((set) => ({
   bodeNorm: null,
   bodeUnstored: false,
   mathR: IMP_R.initial,
+  mathIn: 0,
+  mathPts: 16,
+  mathAc: false,
+  mathThin: false,
 
   set: (p) => set(p),
   patch: (k, p) => set((s) => ({ [k]: { ...s[k], ...p } }) as Partial<State>),
